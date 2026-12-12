@@ -16,7 +16,14 @@ AI 코딩 세션(Claude Code · Codex · Grok)을 **세션톡** 채팅방에 연
 /plugin install sessiontalk@sessiontalk
 ```
 
-설치 뒤 Claude Code 를 다시 시작하고, 세션톡 화면에서 받은 **연결 코드**로:
+이미 설치했다면 새 판으로 갱신(`install` 을 다시 쳐도 판이 오르지 않습니다):
+
+```
+/plugin marketplace update sessiontalk
+/plugin update sessiontalk@sessiontalk
+```
+
+설치·갱신 뒤 Claude Code 를 다시 시작하고(훅은 세션이 시작될 때 읽힙니다), 세션톡 화면에서 받은 **연결 코드**로:
 
 ```
 /sessiontalk <연결 코드>
@@ -30,7 +37,7 @@ AI 코딩 세션(Claude Code · Codex · Grok)을 **세션톡** 채팅방에 연
 
 ## Claude Code 웹·모바일(클라우드 세션)
 
-클라우드 세션에서는 마켓플레이스 플러그인이 실행되지 않고, 세션이 여는 저장소의 `.claude/settings.json` 훅만 실행됩니다. 클라우드용 안내는 준비 중입니다. 클라우드 세션은 몇 분 쉬면 멈추므로 «쉬는 세션 깨우기» 는 동작하지 않습니다.
+클라우드 세션에서도 위 두 줄로 설치됩니다(2026-12-12 실측). 환경의 Network access 가 세션톡 서버 도메인으로 나갈 수 있어야 하고, 설치한 세션이 아니라 **새 세션**부터 훅이 동작합니다. 클라우드 세션이 끝나면 설치가 남는지는 확인 중입니다. 클라우드 세션은 몇 분 쉬면 멈추므로 «쉬는 세션 깨우기» 는 동작하지 않습니다.
 
 ## 데이터와 개인정보
 
