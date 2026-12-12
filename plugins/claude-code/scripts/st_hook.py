@@ -43,6 +43,22 @@ STOP_FEEDBACK_PREFIX = "Stop hook feedback:\n"
 WAKE_WRAP = ('<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\n'
              'Stop hook blocking error from command "Stop": ', "</system-reminder>")
 INPUT_PREFIXES = ("", STOP_FEEDBACK_PREFIX, WAKE_WRAP)
+# ── 연결 직후 «상태 확인 턴»(회장님 지시 2026-12-12) ──
+# 대기 스크립트는 턴이 끝날 때(Stop) 시작된다. `/sessiontalk <코드>` 는 막는 입력이라 턴이 아니어서, 연결만 하고 말을 걸지 않은
+#   세션은 글을 받지 못했다(실사례 user·1ee1cdc0 — 연결 16:56 UTC 뒤 본체 조회 0건). → 연결 입력에 asyncRewake 훅(kick)을 하나 더 달아,
+#   연결이 끝나면 종료 코드 2 로 «연결 상태를 알려라» 턴을 한 번 일으킨다. 그 턴의 Stop 에서 평소처럼 대기 스크립트가 시작된다.
+#   〔실측 2026-12-12 · Claude Code 2.1.332 · 대화형〕 UserPromptSubmit 의 asyncRewake 훅이 exit 2 로 끝나면 막힌 입력과 별개로 새 턴이 열린다
+#   (그 턴 입력은 'Stop hook blocking error from command "UserPromptSubmit": ' 틀로 감싸이고 UserPromptSubmit 훅을 다시 거친다).
+KICK_WAIT_S = 25.0      # 같은 입력의 동기 훅(prompt · 제한 30초)이 결과를 적을 때까지 기다리는 상한 — 그 제한보다 짧게. 재계량: grep -n '"timeout": 30' sessiontalk_plugin/claude/hooks/hooks.json
+KICK_KEEP_S = 86400.0   # 중복 방지 표지 보관(하루) — UserPromptExpansion·UserPromptSubmit 이 같은 입력에 둘 다 와도 한 번만 깨운다
+NON_CONNECT = ("status", "on", "off", "leave", "mirror", "keepalive")
+# ── 깨어 있기(keepalive · 사용자가 켜고 끈다) ──
+# 〔실측 2026-12-12 · 클라우드(웹) Claude Code〕 마지막 턴 뒤 약 4~5분이면 VM 이 멈춰 대기 조회가 끊긴다(1회 4분58초 · 2회 3분54초~4분20초,
+#   nginx 접근 기록). 본체 조회(망 활동)만으로는 깨어 있지 않았다. 회장님 시험: 3분마다 턴(시각 출력)을 일으키면 유지됐다.
+#   → 켜 두면 대기 스크립트가 마지막 턴 뒤 KEEPALIVE_EVERY_S 가 지나면 짧은 «유지 신호» 턴을 일으킨다. 턴마다 모델 사용량이 든다 → 기본 꺼짐·시간 상한.
+KEEPALIVE_EVERY_S = 180.0   # 3분 — 위 실측 끊김(3분54초 이상)보다 짧게. 재계량: sudo grep '<세션 tag>' /var/log/nginx/access.log 의 마지막 조회 시각 − 마지막 답 시각
+KEEPALIVE_DEFAULT_H = 4.0   # 켤 때 시간을 안 주면 4시간 — 잊고 켜 둔 채 사용량이 계속 나가는 것을 막는 상한(사용자가 1~24 로 바꾼다)
+KEEPALIVE_MAX_H = 24.0
 
 
 def _event():
@@ -93,9 +109,17 @@ def _run_command_once(sid, args, cwd):
         last = S.read_json(mark, {})
         if isinstance(last, dict) and last.get("h") == digest and time.time() - float(last.get("ts") or 0) < 10.0:
             return _no_code(str(last.get("line") or ""), args)
-        res = S.run_command(ENGINE, sid, args, cwd, capabilities=_capabilities(S.load_config()))
+        words = args.split()
+        tag0 = _active_tag(sid)
+        if words and words[0].lower() == "keepalive":
+            res = keepalive_command(sid, words[1:])
+        else:
+            res = S.run_command(ENGINE, sid, args, cwd, capabilities=_capabilities(S.load_config()))
         line = _no_code(S.scrub(res.get("line") or ""), args)
-        S.write_json(mark, {"h": digest, "ts": time.time(), "line": line})
+        tag1 = _active_tag(sid)
+        # new = 이 입력이 «연결 안 됨 → 연결됨» 으로 바꿨다(kick 이 상태 확인 턴을 일으킬지의 유일한 근거 — 실행한 쪽이 적는다.
+        #   kick 이 스스로 «전/후» 를 재면 본체가 빠를 때 이미 연결된 뒤를 «전» 으로 읽어 놓친다 · 2026-12-12 실측 경합)
+        S.write_json(mark, {"h": digest, "ts": time.time(), "line": line, "new": bool(tag1) and tag1 != tag0})
         return line
     finally:
         lock.release()
@@ -105,9 +129,61 @@ def _no_code(line, args):
     """사용자에게 보일 결과 줄에서 연결 코드 모양·사용자가 친 인자 낱말을 지운다(되찍기 금지 — 이중 안전장치)."""
     line = S._CODE_PAT.sub("[가림]", line)
     for w in (args or "").split():
+        if w.lower() in NON_CONNECT:            # 하위 명령 낱말(예: keepalive)은 코드가 아니다 — 안내문이 «[가림]» 이 되던 것 수리
+            continue
         if len(w) >= 8 and w in line:
             line = line.replace(w, "[가림]")
     return line or "세션톡: 처리했습니다"
+
+
+def _hm(ts):
+    return time.strftime("%H:%M UTC", time.gmtime(ts))
+
+
+def keepalive_command(sid, rest):
+    """`/sessiontalk keepalive [on [시간] | off]` — 이 세션(로컬 상태)만 바꾼다. 본체·모델을 거치지 않는다."""
+    try:
+        sess = S.Session(ENGINE, sid)
+        active = sess.active()
+    except ValueError:
+        active = False
+    if not active:
+        return {"ok": False, "code": "not_connected", "line": "세션톡 깨어 있기: 먼저 /sessiontalk <연결 코드> 로 연결하세요"}
+    now = time.time()
+    sub = rest[0].lower() if rest else ""
+    if sub == "off" and len(rest) == 1:
+        if sess.update(keepalive_until=0) is None:
+            return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 끄지 못했습니다 — 잠시 뒤 다시"}
+        return {"ok": True, "line": "세션톡 깨어 있기 끔 — 클라우드 세션은 마지막 대화 뒤 몇 분이면 멈추고, 다시 열 때 보관된 글을 받습니다"}
+    if sub == "on" and len(rest) <= 2:
+        try:
+            hours = float(rest[1]) if len(rest) == 2 else KEEPALIVE_DEFAULT_H
+        except ValueError:
+            hours = -1.0
+        if not 0 < hours <= KEEPALIVE_MAX_H:
+            return {"ok": False, "code": "usage", "line": "세션톡 깨어 있기: 시간은 0보다 크고 %g 이하(예: /sessiontalk keepalive on 2)" % KEEPALIVE_MAX_H}
+        until = now + hours * 3600.0
+        if sess.update(keepalive_until=until, keepalive_every_s=KEEPALIVE_EVERY_S) is None:
+            return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 켜지 못했습니다 — 잠시 뒤 다시"}
+        return {"ok": True, "line": ("세션톡 깨어 있기 켬(%s까지) — 쉬는 동안 %d분마다 이 세션에 짧은 유지 턴을 일으켜 클라우드 세션이 멈추지 않게 합니다. "
+                                     "유지 턴마다 모델 사용량이 듭니다 · 끄기: /sessiontalk keepalive off") % (_hm(until), int(KEEPALIVE_EVERY_S // 60))}
+    if not rest:
+        until = float((sess.state() or {}).get("keepalive_until") or 0)
+        if until > now:
+            return {"ok": True, "line": "세션톡 깨어 있기: 켜짐(%s까지 · %d분마다 유지 턴) · 끄기: /sessiontalk keepalive off" % (_hm(until), int(KEEPALIVE_EVERY_S // 60))}
+        return {"ok": True, "line": "세션톡 깨어 있기: 꺼짐 · 켜기: /sessiontalk keepalive on [시간(기본 %g)]" % KEEPALIVE_DEFAULT_H}
+    return {"ok": False, "code": "usage", "line": "사용법: /sessiontalk keepalive on [시간] | off"}
+
+
+def _command_args(ev):
+    """이 입력이 `/sessiontalk …` 이면 인자 문자열, 아니면 None."""
+    if ev.get("hook_event_name") == "UserPromptExpansion":
+        if ev.get("command_name") in COMMAND_NAMES:
+            return ev.get("command_args") if isinstance(ev.get("command_args"), str) else ""
+        return None
+    prompt = ev.get("prompt") if isinstance(ev.get("prompt"), str) else ""
+    m = PROMPT_RE.match(prompt)
+    return (m.group(1) or "") if m else None
 
 
 def mode_prompt(ev):
@@ -116,14 +192,7 @@ def mode_prompt(ev):
         return 0
     event = ev.get("hook_event_name")
     prompt = ev.get("prompt") if isinstance(ev.get("prompt"), str) else ""
-    args = None
-    if event == "UserPromptExpansion":
-        if ev.get("command_name") in COMMAND_NAMES:
-            args = ev.get("command_args") if isinstance(ev.get("command_args"), str) else ""
-    else:
-        m = PROMPT_RE.match(prompt)
-        if m:
-            args = m.group(1) or ""
+    args = _command_args(ev)
     if args is not None:
         line = _run_command_once(sid, args.strip(), ev.get("cwd") if isinstance(ev.get("cwd"), str) else None)
         # 〔확인〕 decision:block = 그 입력을 막는다(모델에 가지 않는다) · reason 은 사용자에게만 보이고 맥락에 넣지 않는다 ·
@@ -235,11 +304,93 @@ def _parent_watch():
     return gone
 
 
+def _active_tag(sid):
+    try:
+        sess = S.Session(ENGINE, sid)
+        return (sess.state() or {}).get("tag") if sess.active() else None
+    except ValueError:
+        return None
+
+
+def mode_kick(ev, sleep=time.sleep, wait_s=None):
+    """(asyncRewake) `/sessiontalk` 입력과 함께 배경에서 돈다. 그 입력으로 **새로 연결됐으면** 종료 코드 2 로 «연결 상태 확인» 턴을
+    한 번 일으킨다 — 그 턴의 Stop 에서 대기 스크립트가 시작되어, 사용자가 말을 걸지 않아도 세션톡 글을 받는다.
+    연결이 아닌 하위 명령(status·on·off·leave·mirror·keepalive)·이미 연결돼 있던 세션·실패한 연결에서는 아무것도 하지 않는다(0)."""
+    sid = _sid(ev)
+    if not sid:
+        return 0
+    args = _command_args(ev)
+    if args is None:
+        return 0
+    words = args.split()
+    if words and words[0].lower() in NON_CONNECT:
+        return 0
+    run_dir = S.ensure_dir(os.path.join(S.home(), "run"))
+    digest = hashlib.sha256(args.strip().encode("utf-8")).hexdigest()
+    now = time.time()
+    for name in os.listdir(run_dir):            # 오래된 표지 정리
+        if name.startswith("kick-"):
+            p = os.path.join(run_dir, name)
+            try:
+                if now - os.path.getmtime(p) > KICK_KEEP_S:
+                    os.unlink(p)
+            except OSError:
+                pass
+    try:                                        # 같은 입력에 두 사건(Expansion·Submit)이 와도 한 번만
+        os.close(os.open(os.path.join(run_dir, "kick-%s-%s" % (sid, digest[:16])), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        p = os.path.join(run_dir, "kick-%s-%s" % (sid, digest[:16]))
+        try:                                    # 같은 인자(예: 빈 `/sessiontalk`)를 나중에 다시 친 것이면 새 입력으로 본다
+            if now - os.path.getmtime(p) <= KICK_WAIT_S * 2:
+                return 0
+            os.utime(p, None)
+        except OSError:
+            return 0
+    mark = os.path.join(run_dir, "cmd-%s.json" % sid)
+    limit = now + (KICK_WAIT_S if wait_s is None else wait_s)
+    line, new = "", False
+    while time.time() < limit:
+        last = S.read_json(mark, {})
+        # 동기 훅이 이 입력을 실행하고 적은 결과(kick 이 늦게 떠도 같은 입력이면 ts 가 kick 시작보다 조금 앞설 수 있다)
+        if isinstance(last, dict) and last.get("h") == digest and float(last.get("ts") or 0) >= now - KICK_WAIT_S:
+            line, new = str(last.get("line") or ""), last.get("new") is True
+            break
+        sleep(0.5)
+    if not line or not new or not _active_tag(sid):
+        return 0
+    sys.stderr.write("[세션톡 연결 상태] %s\n세션톡에 방금 연결됐습니다. 사용자에게 위 연결 상태를 한두 줄로 알려 주세요"
+                     "(이제 세션톡에서 온 글을 이 세션이 자동으로 받습니다). 다른 작업은 하지 마세요.\n" % line)
+    sys.stderr.flush()
+    return 2
+
+
 def mode_wait(ev):
     sid = _sid(ev)
     if not sid:
         return 0
-    r = S.waiter_run(ENGINE, sid, should_stop=_parent_watch())
+    gone = _parent_watch()
+    sess0 = S.Session(ENGINE, sid)
+    started = time.time()
+    tick = {"due": False, "until": 0.0}
+
+    def should_stop():
+        if gone():
+            return True
+        st = sess0.state() or {}
+        until = float(st.get("keepalive_until") or 0)
+        every = float(st.get("keepalive_every_s") or KEEPALIVE_EVERY_S)
+        if time.time() < until and time.time() - started >= every:
+            tick.update(due=True, until=until)
+            return True
+        return False
+
+    r = S.waiter_run(ENGINE, sid, should_stop=should_stop)
+    if r.get("reason") == "stopped" and tick["due"]:
+        # 깨어 있기 유지 턴 — 사용자가 /sessiontalk keepalive on 으로 켠 동안만. 글을 넣지 않는다(답 결속 없음).
+        sys.stderr.write("[세션톡 깨어 있기] 클라우드 세션 유지 신호입니다(사용자가 켬 · %s까지). 답할 내용이 없습니다 — "
+                         "도구를 쓰지 말고 «유지» 한 단어만 쓰고 바로 끝내세요.\n" % _hm(tick["until"]))
+        sys.stderr.flush()
+        return 2
     if r.get("reason") != "offer":
         return 0
     # 〔확인〕 asyncRewake + 종료 코드 2 → 쉬는 세션이 깨어나고 stderr 가 Claude 에게 보인다.
@@ -266,7 +417,7 @@ def mode_session_end(ev):
     return 0
 
 
-MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait,
+MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait, "kick": mode_kick,
          "session-start": mode_session_start, "session-end": mode_session_end}
 
 
