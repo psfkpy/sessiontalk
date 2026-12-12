@@ -242,6 +242,33 @@ class HookTest(unittest.TestCase):
         self.assertEqual(len(answers), 1)
         self.assertIn("실측 답", answers[0]["text"])
 
+    def test_interactive_transcript_is_updates_but_input_is_in_chat_history(self):
+        """〔실측 2026-12-12 · Grok 1.0.106 · 대화형〕 훅의 transcript_path 는 updates.jsonl 이고 넣은 글의 입력 칸은
+        같은 폴더 chat_history.jsonl 에만 있다 — 그 파일로 확인해 답이 올라가야 한다(종전 판은 영원히 holding)."""
+        self.connect()
+        self.hub.push(self.tag, "대화형글")
+        first = self.hook.handle(self.event(hookEventName="Stop", reason="end_turn"))
+        reason = first["reason"]
+        sess_dir = Path(self.home) / "grok-session"
+        sess_dir.mkdir()
+        updates = sess_dir / "updates.jsonl"
+        # updates.jsonl 에는 훅 실행·안내 기록만(입력 칸 아님) — 실측 모양
+        updates.write_text(json.dumps({"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "hook_annotation", "message": "↩ Stop blocked by plugin, continuing: " + reason}}},
+            ensure_ascii=False) + "\n", encoding="utf-8")
+        stop = dict(hookEventName="Stop", reason="end_turn", stopHookActive=True,
+                    transcript_path=str(updates), lastAssistantMessage="대화형 답")
+        self.hook.handle(self.event(**stop))
+        self.assertFalse(self.hub.acks(self.tag, "delivered"))       # chat_history 가 없으면 확인 안 됨
+        (sess_dir / "chat_history.jsonl").write_text(json.dumps({
+            "type": "user", "content": [{"type": "text", "text": self.hook.STOP_FEEDBACK_PREFIX + reason + "\n"}],
+            "synthetic_reason": "stop_hook_feedback"}, ensure_ascii=False) + "\n", encoding="utf-8")
+        self.hook.handle(self.event(**stop))
+        self.assertTrue(self.hub.acks(self.tag, "delivered"))
+        answers = self.hub.answers(self.tag)
+        self.assertEqual(len(answers), 1)
+        self.assertIn("대화형 답", answers[0]["text"])
+
     def test_hook_does_not_import_host(self):
         text = HOOK_PATH.read_text(encoding="utf-8")
         self.assertNotIn("pmhub", text)

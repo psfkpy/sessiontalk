@@ -108,15 +108,34 @@ def last_text(event):
     return None
 
 
-def evidence(session, event):
-    """One input cell equal to the injected text. Continuation flags are not receipt."""
+# 〔실측 2026-12-12 · Grok 1.0.106 · 대화형〕 훅 입력의 transcript_path 는 세션 폴더의 updates.jsonl(화면 갱신 기록)이고,
+# Stop block 으로 넣은 글의 «입력 칸» 기록({"type":"user","content":[{"type":"text","text":"Stop hook feedback:\n- …"}],
+# "synthetic_reason":"stop_hook_feedback"})은 같은 폴더의 chat_history.jsonl 에만 있다. updates.jsonl 만 보던 종전 판은
+# 수신 확인이 영원히 실패해 답이 본체로 안 올라갔다(holding). → chat_history.jsonl 을 먼저 보고, 없으면 받은 경로를 본다.
+HISTORY_NAME = "chat_history.jsonl"
+
+
+def history_paths(event):
     path = transcript_path(event)
     if not path:
+        return []
+    out = []
+    sib = os.path.join(os.path.dirname(path), HISTORY_NAME)
+    if os.path.basename(path) != HISTORY_NAME and os.path.isfile(sib):
+        out.append(sib)
+    out.append(path)
+    return out
+
+
+def evidence(session, event):
+    """One input cell equal to the injected text. Continuation flags are not receipt."""
+    paths = history_paths(event)
+    if not paths:
         return []
     pairs = []
     for delivery in S.open_deliveries(session):
         text = delivery.get("text") or ""
-        if text and S.transcript_confirms(path, text, prefixes=PREFIXES):
+        if text and any(S.transcript_confirms(p, text, prefixes=PREFIXES) for p in paths):
             pairs.append((delivery["delivery_id"], "transcript"))
     return pairs
 
