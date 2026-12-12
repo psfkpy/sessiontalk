@@ -7,7 +7,8 @@ AI 코딩 세션(Claude Code · Codex · Grok)을 **세션톡** 채팅방에 연
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `plugins/claude-code/` | Claude Code 플러그인 | 시제품 0.5.0 — 실제 세션에서 연결·글 받기·쉬는 세션 깨우기·답 올리기 확인 |
-| (예정) Codex · Grok | 각 엔진 어댑터 | 시험 중 |
+| `plugins/codex/` | Codex CLI 어댑터(sessiontalk-codex) | 시제품 — 가짜 본체 시험 통과, **실제 Codex 세션 시험 전** · 설치·사용은 폴더 README |
+| `plugins/grok/` | Grok CLI 어댑터(sessiontalk-grok) | 시제품 — 가짜 본체 시험 통과, **실제 Grok 세션 시험 전** · 설치·사용은 폴더 README |
 
 ## Claude Code 에 설치 (컴퓨터의 Claude Code · 대화형)
 
@@ -47,3 +48,9 @@ AI 코딩 세션(Claude Code · Codex · Grok)을 **세션톡** 채팅방에 연
 ## 사용 허가
 
 라이선스 미정 — 정해지기 전까지 모든 권리는 저작권자에게 있습니다.
+
+## Codex · Grok
+
+- 연결 코드는 세 엔진 공통입니다(세션톡 화면 «연결 코드 받기»). 연결 명령도 같습니다: `/sessiontalk <연결 코드>`(Codex 는 `$sessiontalk` 도 인식).
+- 컴퓨터에서 도는 **Codex CLI · Grok CLI** 의 훅에 붙는 방식입니다. ChatGPT 웹의 Codex·grok.com 웹 채팅에는 붙일 훅이 없어 쓸 수 없습니다.
+- 설치 방법과 한계는 `plugins/codex/README.md`·`plugins/grok/README.md` 를 보세요. 두 어댑터 모두 실제 세션 시험 전 시제품입니다.
