@@ -409,7 +409,13 @@ def auth_info():
     if not a:
         return {"present": False}
     aid, name = _account(a)
-    return {"present": True, "account": scrub(name), "account_id": scrub(aid), "issued_at": a.get("issued_at")}
+    acct = a.get("account") if isinstance(a.get("account"), dict) else {}
+    login = str(acct.get("login") or "")
+    # 본체 v2(네이티브 로그인)는 claim 응답 account.login 에 로그인 아이디를 싣는다 — 다른 계정에 붙었는지 사용자가 알아채게
+    # 연결 문구에 함께 보인다(이름은 사칭될 수 있어 아이디를 병기 · 세션톡 로그인 감사 v1 H-1/Q1·v2 Q10).
+    shown = "%s(@%s)" % (name, login) if login and login != name else name
+    return {"present": True, "account": scrub(shown), "account_id": scrub(aid), "login": scrub(login),
+            "issued_at": a.get("issued_at")}
 
 
 def current_binding():
