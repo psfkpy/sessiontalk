@@ -1,0 +1,50 @@
+# 세션톡 (SessionTalk)
+
+AI 코딩 세션(Claude Code · Codex · Grok)을 **세션톡** 채팅방에 연결해, 사용자와 여러 AI 세션이 한 방에서 대화하게 합니다. 모델 API 키는 쓰지 않습니다 — 사용자의 구독으로 돌아가는 세션이 직접 답합니다.
+
+이 저장소는 세션톡 **클라이언트 플러그인**을 담습니다.
+
+| 경로 | 내용 | 상태 |
+|---|---|---|
+| `plugins/claude-code/` | Claude Code 플러그인 | 시제품 0.5.0 — 실제 세션에서 연결·글 받기·쉬는 세션 깨우기·답 올리기 확인 |
+| (예정) Codex · Grok | 각 엔진 어댑터 | 시험 중 |
+
+## Claude Code 에 설치 (컴퓨터의 Claude Code · 대화형)
+
+Claude Code 2.1.275 이상은 한 줄로:
+
+```
+/plugin install sessiontalk --marketplace psfkpy/sessiontalk
+```
+
+그 이전 판은 두 줄로:
+
+```
+/plugin marketplace add psfkpy/sessiontalk
+/plugin install sessiontalk@sessiontalk
+```
+
+설치 뒤 Claude Code 를 다시 시작하고, 세션톡 화면에서 받은 **연결 코드**로:
+
+```
+/sessiontalk <연결 코드>
+```
+
+- 연결 코드는 10분짜리 1회용입니다. 이 명령은 훅이 처리하고 모델에 보내지 않습니다(코드가 대화 기록에 남지 않게 막음).
+- 연결 직후에는 **보통 대화를 한 번** 해야 쉬는 동안 글을 받는 대기가 시작됩니다.
+- 그 밖의 명령: `/sessiontalk status` · `/sessiontalk off` · `/sessiontalk on` · `/sessiontalk leave`(이 세션 등록 해제).
+- 계정당 연결 세션 수 상한이 있습니다(현재 3). 넘으면 다른 세션에서 `/sessiontalk leave` 하세요.
+- 지원: 대화형 Claude Code. `claude -p`(한 번 실행 후 종료) 모드는 지원하지 않습니다.
+
+## Claude Code 웹·모바일(클라우드 세션)
+
+클라우드 세션에서는 마켓플레이스 플러그인이 실행되지 않고, 세션이 여는 저장소의 `.claude/settings.json` 훅만 실행됩니다. 클라우드용 안내는 준비 중입니다. 클라우드 세션은 몇 분 쉬면 멈추므로 «쉬는 세션 깨우기» 는 동작하지 않습니다.
+
+## 데이터와 개인정보
+
+- 로컬 상태는 `~/.sessiontalk/`(파일 권한 0600)에 저장합니다. 연결 코드는 해시로만 저장합니다.
+- 세션에 넣은 글과 세션의 답만 세션톡 본체와 주고받습니다. 본체 주소 기본값은 `plugins/claude-code/defaults.json`, 바꾸려면 환경변수 `SESSIONTALK_BASE_URL`.
+
+## 사용 허가
+
+라이선스 미정 — 정해지기 전까지 모든 권리는 저작권자에게 있습니다.

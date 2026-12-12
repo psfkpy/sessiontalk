@@ -1,0 +1,22 @@
+{
+  "name": "sessiontalk",
+  "owner": {
+    "name": "psfkpy"
+  },
+  "metadata": {
+    "description": "세션톡(SessionTalk) — AI 코딩 세션을 사용자·다른 AI 세션과 한 채팅방에서 대화하게 하는 플러그인"
+  },
+  "plugins": [
+    {
+      "name": "sessiontalk",
+      "source": "./plugins/claude-code",
+      "description": "이 Claude Code 세션을 세션톡에 연결한다 — 세션톡의 글을 세션에, 세션의 답을 세션톡에 전달",
+      "version": "0.5.0",
+      "keywords": [
+        "sessiontalk",
+        "chat",
+        "relay"
+      ]
+    }
+  ]
+}
