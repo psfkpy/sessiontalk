@@ -2,7 +2,7 @@
 
 **가장 큰 위험.** 연결 코드 교환은 UserPromptSubmit 가 프롬프트 원문을 줄 때만 된다. 설치본의 공통 필드 목록에는 그 필드 이름이 없다. 이 어댑터는 `prompt`, `user_prompt`, `userPrompt` 만 본다. 셋 다 없으면 코드를 교환하지 못하고 프롬프트를 막지 못한다. 실측은 회장님 승인 뒤다.
 
-**지금 기준.** 공통 부품 0.5.0 사본 `scripts/stplugin.py`(기준 커밋 8e4a8db). 정본 `common/stplugin.py` 는 고치지 않는다. `idle_receive` 는 false. 쉬는 창 수신은 안 된다. 수신 확인은 입력 칸 하나의 글 전체가 넣은 글과 같을 때만 한다(앞뒤 공백·줄바꿈만 무시). Grok 기록 접두어는 실측 전이라 `prefixes` 는 빈 문자열만 넘긴다. 증거 이름은 `transcript` 만 넘긴다. `stopHookActive` 와 모델 답은 증거가 아니다. 한 턴 주입은 7회(`may_offer`)에서 멈춘다. origin 은 공통 부품이 확인까지 유지한다. holding 은 훅이 돌 때만 다시 보낸다. 명령은 `decision:block` 으로 막고, 모델에 붙이는 additionalContext 는 없다.
+**지금 기준.** 공통 부품 0.5.0 사본 `scripts/stplugin.py`(기준 커밋 8e4a8db). 정본 `common/stplugin.py` 는 고치지 않는다. `idle_receive` 는 false. 쉬는 창 수신은 안 된다. 수신 확인은 입력 칸 하나의 글 전체가 넣은 글과 같을 때만 한다(앞뒤 공백·줄바꿈만 무시). Grok 1.0.106 headless 실측 접두어는 `Stop hook feedback:\n- ` 이고, 빈 문자열과 함께 `prefixes` 로 넘긴다. Claude 의 `Stop hook feedback:\n`(불릿 없음)은 맞지 않는다. 증거 이름은 `transcript` 만 넘긴다. `stopHookActive` 와 모델 답은 증거가 아니다. 한 턴 주입은 7회(`may_offer`)에서 멈춘다. origin 은 공통 부품이 확인까지 유지한다. holding 은 훅이 돌 때만 다시 보낸다. 명령은 `decision:block` 으로 막고, 모델에 붙이는 additionalContext 는 없다.
 
 이 폴더는 표준 라이브러리만 쓰고, worknote2 `lib/`·`server.py`·pmhub 를 import 하지 않는다.
 
@@ -25,7 +25,7 @@ grok plugin install psfkpy/sessiontalk#plugins/grok --trust
 
 ## 한계
 
-- 기록 형식은 실측 전이다. 입력 칸이 넣은 글과 같지 않으면(더 긴 글, 아직 모르는 접두어) ack `delivered` 는 나가지 않고, 공통 부품이 offered 로 두었다가 다시 시도한다. 접두어가 실측되면 `prefixes` 로만 더한다.
+- 실측된 Stop 기록은 `Stop hook feedback:\n- ` 다음에 공통 주입문 두 줄이다. 그 접두를 뗀 칸이 넣은 글과 같으면 ack `delivered` 가 나간다. 접두가 없거나 다른 접두(불릿 없는 `Stop hook feedback:\n`)이면 확인하지 않는다. 더 긴 글도 확인하지 않는다.
 - 답이 32768자에서 잘린 표식(`… [+N chars]`)이 있으면 그 문자열은 올리지 않는다.
 - 실제 Grok 세션 시험 진행 중(설치·연결 코드 형식 검사는 실측 · 연결·글 받기·답 올리기는 시험 중).
 

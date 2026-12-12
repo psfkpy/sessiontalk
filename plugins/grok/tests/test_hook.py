@@ -199,6 +199,49 @@ class HookTest(unittest.TestCase):
         self.assertTrue(self.hub.acks(self.tag, "delivered"))
         self.assertIn("여백 답", self.hub.answers(self.tag)[0]["text"])
 
+    def test_measured_stop_prefix_confirms_only_that_shape(self):
+        """Grok 1.0.106 headless: Stop hook feedback, newline, bullet, then the two-line injection."""
+        self.connect()
+        self.hub.push(self.tag, "실측글")
+        first = self.hook.handle(self.event(hookEventName="Stop", reason="end_turn"))
+        reason = first["reason"]
+        self.assertEqual(len(reason.split("\n")), 2)
+        self.assertTrue(reason.startswith("[세션톡 · "))
+        self.assertIn("st:", reason.split("\n", 1)[1])
+        prefix = self.hook.STOP_FEEDBACK_PREFIX
+        measured = prefix + reason
+        self.assertTrue(self.hook.S.input_matches(measured, reason, self.hook.PREFIXES))
+        self.assertFalse(self.hook.S.input_matches(measured, reason, ("",)))
+        self.assertFalse(self.hook.S.input_matches(
+            measured, reason, ("Stop hook feedback:\n",)))
+        path = Path(self.home) / "measured.jsonl"
+
+        def cell(text):
+            return json.dumps({
+                "type": "user",
+                "synthetic_reason": "stop_hook_feedback",
+                "content": [{"type": "text", "text": text}],
+            }, ensure_ascii=False) + "\n"
+
+        def turn(text, answer):
+            path.write_text(cell(text), encoding="utf-8")
+            return self.hook.handle(self.event(
+                hookEventName="Stop", reason="end_turn", stopHookActive=True,
+                transcript_path=str(path), lastAssistantMessage=answer,
+            ))
+
+        turn("Stop hook feedback:\n" + reason, "다른 접두 답")
+        self.assertFalse(self.hub.acks(self.tag, "delivered"))
+        self.assertEqual(self.hub.answers(self.tag), [])
+        turn(reason + " 덧붙임", "접두 없는 덧붙임")
+        self.assertFalse(self.hub.acks(self.tag, "delivered"))
+        self.assertEqual(self.hub.answers(self.tag), [])
+        turn(measured, "실측 답")
+        self.assertTrue(self.hub.acks(self.tag, "delivered"))
+        answers = self.hub.answers(self.tag)
+        self.assertEqual(len(answers), 1)
+        self.assertIn("실측 답", answers[0]["text"])
+
     def test_hook_does_not_import_host(self):
         text = HOOK_PATH.read_text(encoding="utf-8")
         self.assertNotIn("pmhub", text)

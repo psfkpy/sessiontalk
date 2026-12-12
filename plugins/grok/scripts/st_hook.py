@@ -5,7 +5,7 @@
 이 파일이 맡는 것은 Grok 세션 식별, 훅 입출력, 수신 확인 수단뿐이다.
 
 수신 확인은 입력 칸 하나의 글 전체가 넣은 글과 같을 때만 한다.
-Grok 기록 접두어는 실측 전이라 prefixes 는 빈 문자열만 넘긴다.
+Grok 1.0.106 headless 실측 접두어는 "Stop hook feedback:\n- " 이다. 빈 문자열도 남긴다.
 Stop 의 block 출력, stopHookActive, 모델 답 안의 표지는 증거가 아니다.
 쉬는 창 대기는 없다. idle_receive 는 false. 한 턴 주입은 7회에서 멈춘다.
 origin 은 공통 부품이 확인까지 유지한다.
@@ -26,8 +26,10 @@ SKILL_MARK = "세션톡 연결 명령"
 PROMPT_KEYS = ("prompt", "user_prompt", "userPrompt")
 SKIP_REASONS = {"channel_closed", "shutdown"}
 CLIP_MARK = "… [+"
-# Grok 이 기록에 붙이는 접두어는 실측 전이다. Claude 의 "Stop hook feedback:\n" 을 여기 넣지 않는다.
-PREFIXES = ("",)
+# 〔실측 2026-12-12 · Grok 1.0.106 · headless〕 Stop block 의 reason 은 입력 칸에
+# "Stop hook feedback:\n- " + 넣은 글 로 남는다. Claude 의 "Stop hook feedback:\n"(불릿 없음)과 다르다.
+STOP_FEEDBACK_PREFIX = "Stop hook feedback:\n- "
+PREFIXES = ("", STOP_FEEDBACK_PREFIX)
 
 
 def event_name(event):

@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sys
 import time
 
@@ -55,8 +56,13 @@ NON_CONNECT = ("status", "on", "off", "leave", "mirror", "keepalive")
 # ── 깨어 있기(keepalive · 사용자가 켜고 끈다) ──
 # 〔실측 2026-12-12 · 클라우드(웹) Claude Code〕 마지막 턴 뒤 약 4~5분이면 VM 이 멈춰 대기 조회가 끊긴다(1회 4분58초 · 2회 3분54초~4분20초,
 #   nginx 접근 기록). 본체 조회(망 활동)만으로는 깨어 있지 않았다. 회장님 시험: 3분마다 턴(시각 출력)을 일으키면 유지됐다.
-#   → 켜 두면 대기 스크립트가 마지막 턴 뒤 KEEPALIVE_EVERY_S 가 지나면 짧은 «유지 신호» 턴을 일으킨다. 턴마다 모델 사용량이 든다 → 기본 꺼짐·시간 상한.
-KEEPALIVE_EVERY_S = 180.0   # 3분 — 위 실측 끊김(3분54초 이상)보다 짧게. 재계량: sudo grep '<세션 tag>' /var/log/nginx/access.log 의 마지막 조회 시각 − 마지막 답 시각
+#   → (0.5.4 · 회장님 승인 2026-12-12) 켜면 세션이 **haiku 배경 에이전트**를 한 번 띄우고, 그 에이전트가 `st_hook.py keepalive-beat` 를
+#   되풀이한다(한 번에 KEEPALIVE_BEAT_S 기다렸다 CONTINUE/STOP). 메인 모델은 에이전트를 띄우는 한 턴만 쓰고, 주기 활동은 haiku 가 한다.
+#   끄기·시간 상한·다시 켜기(새 id)면 beat 가 STOP 을 내고 에이전트가 스스로 끝난다. 기본 꺼짐.
+#   (0.5.3 의 «세션 자체 모델로 3분마다 유지 턴» 은 세션 모델 사용량이 들어 걷어냈다.)
+KEEPALIVE_BEAT_S = float(os.environ.get("SESSIONTALK_KEEPALIVE_BEAT_S") or 100.0)
+#   100초 — Claude Code Bash 도구 기본 제한(2분) 안에서 끝나야 에이전트가 시간 초과 없이 되풀이한다. 에이전트 왕복을 더해도 위 실측 끊김(3분54초 이상)보다 짧다.
+#   환경변수는 시험 전용(짧게). 재계량: 위 nginx 실측 · Bash 제한은 https://code.claude.com/docs/en/settings (BASH_DEFAULT_TIMEOUT_MS)
 KEEPALIVE_DEFAULT_H = 4.0   # 켤 때 시간을 안 주면 4시간 — 잊고 켜 둔 채 사용량이 계속 나가는 것을 막는 상한(사용자가 1~24 로 바꾼다)
 KEEPALIVE_MAX_H = 24.0
 
@@ -119,7 +125,8 @@ def _run_command_once(sid, args, cwd):
         tag1 = _active_tag(sid)
         # new = 이 입력이 «연결 안 됨 → 연결됨» 으로 바꿨다(kick 이 상태 확인 턴을 일으킬지의 유일한 근거 — 실행한 쪽이 적는다.
         #   kick 이 스스로 «전/후» 를 재면 본체가 빠를 때 이미 연결된 뒤를 «전» 으로 읽어 놓친다 · 2026-12-12 실측 경합)
-        S.write_json(mark, {"h": digest, "ts": time.time(), "line": line, "new": bool(tag1) and tag1 != tag0})
+        S.write_json(mark, {"h": digest, "ts": time.time(), "line": line, "new": bool(tag1) and tag1 != tag0,
+                            "ka": res.get("ka_id") or "", "ka_until": res.get("ka_until") or 0})
         return line
     finally:
         lock.release()
@@ -152,7 +159,7 @@ def keepalive_command(sid, rest):
     now = time.time()
     sub = rest[0].lower() if rest else ""
     if sub == "off" and len(rest) == 1:
-        if sess.update(keepalive_until=0) is None:
+        if sess.update(keepalive_until=0, keepalive_id="") is None:
             return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 끄지 못했습니다 — 잠시 뒤 다시"}
         return {"ok": True, "line": "세션톡 깨어 있기 끔 — 클라우드 세션은 마지막 대화 뒤 몇 분이면 멈추고, 다시 열 때 보관된 글을 받습니다"}
     if sub == "on" and len(rest) <= 2:
@@ -163,14 +170,22 @@ def keepalive_command(sid, rest):
         if not 0 < hours <= KEEPALIVE_MAX_H:
             return {"ok": False, "code": "usage", "line": "세션톡 깨어 있기: 시간은 0보다 크고 %g 이하(예: /sessiontalk keepalive on 2)" % KEEPALIVE_MAX_H}
         until = now + hours * 3600.0
-        if sess.update(keepalive_until=until, keepalive_every_s=KEEPALIVE_EVERY_S) is None:
+        ka_id = secrets.token_hex(4)            # 다시 켜면 새 id — 앞서 띄운 에이전트는 다음 신호에서 STOP 을 받고 끝난다(중복 에이전트 방지)
+        if sess.update(keepalive_until=until, keepalive_id=ka_id, keepalive_beat_at=0) is None:
             return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 켜지 못했습니다 — 잠시 뒤 다시"}
-        return {"ok": True, "line": ("세션톡 깨어 있기 켬(%s까지) — 쉬는 동안 %d분마다 이 세션에 짧은 유지 턴을 일으켜 클라우드 세션이 멈추지 않게 합니다. "
-                                     "유지 턴마다 모델 사용량이 듭니다 · 끄기: /sessiontalk keepalive off") % (_hm(until), int(KEEPALIVE_EVERY_S // 60))}
+        return {"ok": True, "ka_id": ka_id, "ka_until": until,
+                "line": ("세션톡 깨어 있기 켬(%s까지) — 이 세션이 haiku 배경 에이전트를 하나 띄워 쉬는 동안 클라우드 세션이 멈추지 않게 합니다"
+                         "(메인 모델은 에이전트를 띄우는 한 번만 · 이후 주기 신호는 haiku 사용량) · 끄기: /sessiontalk keepalive off") % _hm(until)}
     if not rest:
-        until = float((sess.state() or {}).get("keepalive_until") or 0)
+        st = sess.state() or {}
+        until = float(st.get("keepalive_until") or 0)
         if until > now:
-            return {"ok": True, "line": "세션톡 깨어 있기: 켜짐(%s까지 · %d분마다 유지 턴) · 끄기: /sessiontalk keepalive off" % (_hm(until), int(KEEPALIVE_EVERY_S // 60))}
+            beat = float(st.get("keepalive_beat_at") or 0)
+            if beat and now - beat <= KEEPALIVE_BEAT_S * 2:
+                sig = "haiku 에이전트 신호 %d초 전" % int(now - beat)
+            else:
+                sig = "haiku 에이전트 신호 없음 — 에이전트가 떠 있지 않으면 /sessiontalk keepalive on 으로 다시 켜세요"
+            return {"ok": True, "line": "세션톡 깨어 있기: 켜짐(%s까지 · %s) · 끄기: /sessiontalk keepalive off" % (_hm(until), sig)}
         return {"ok": True, "line": "세션톡 깨어 있기: 꺼짐 · 켜기: /sessiontalk keepalive on [시간(기본 %g)]" % KEEPALIVE_DEFAULT_H}
     return {"ok": False, "code": "usage", "line": "사용법: /sessiontalk keepalive on [시간] | off"}
 
@@ -322,8 +337,9 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
     args = _command_args(ev)
     if args is None:
         return 0
-    words = args.split()
-    if words and words[0].lower() in NON_CONNECT:
+    words = [w.lower() for w in args.split()]
+    ka_on = len(words) >= 2 and words[0] == "keepalive" and words[1] == "on"
+    if words and words[0] in NON_CONNECT and not ka_on:
         return 0
     run_dir = S.ensure_dir(os.path.join(S.home(), "run"))
     digest = hashlib.sha256(args.strip().encode("utf-8")).hexdigest()
@@ -348,14 +364,21 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
             return 0
     mark = os.path.join(run_dir, "cmd-%s.json" % sid)
     limit = now + (KICK_WAIT_S if wait_s is None else wait_s)
-    line, new = "", False
+    line, new, ka, ka_until = "", False, "", 0.0
     while time.time() < limit:
         last = S.read_json(mark, {})
         # 동기 훅이 이 입력을 실행하고 적은 결과(kick 이 늦게 떠도 같은 입력이면 ts 가 kick 시작보다 조금 앞설 수 있다)
         if isinstance(last, dict) and last.get("h") == digest and float(last.get("ts") or 0) >= now - KICK_WAIT_S:
             line, new = str(last.get("line") or ""), last.get("new") is True
+            ka, ka_until = str(last.get("ka") or ""), float(last.get("ka_until") or 0)
             break
         sleep(0.5)
+    if ka_on:
+        if not ka or not re.fullmatch(r"[0-9a-f]{8}", ka) or not _active_tag(sid):
+            return 0
+        sys.stderr.write(_keepalive_spawn_text(sid, ka, ka_until))
+        sys.stderr.flush()
+        return 2
     if not line or not new or not _active_tag(sid):
         return 0
     sys.stderr.write("[세션톡 연결 상태] %s\n세션톡에 방금 연결됐습니다. 사용자에게 위 연결 상태를 한두 줄로 알려 주세요"
@@ -364,33 +387,58 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
     return 2
 
 
+def _keepalive_spawn_text(sid, ka, until):
+    """keepalive on 직후 한 번 일으키는 턴의 지시 — 메인 모델이 haiku 배경 에이전트를 하나 띄운다."""
+    cmd = 'python3 "%s" keepalive-beat %s %s' % (os.path.join(HERE, "st_hook.py"), sid, ka)
+    return ("[세션톡 깨어 있기] 사용자가 /sessiontalk keepalive on 으로 깨어 있기를 켰습니다(%s까지).\n"
+            "Agent 도구로 배경 에이전트를 정확히 하나 띄우세요 — model: \"haiku\", run_in_background: true, description: \"세션톡 깨어 있기\".\n"
+            "에이전트에게 줄 지시(그대로 전달):\n"
+            "«Bash 도구로 다음 명령을 실행하라: %s\n"
+            "출력이 CONTINUE 로 시작하면 같은 명령을 다시 실행하고, STOP 으로 시작하면 아무 말 없이 끝내라. 다른 일은 하지 마라.»\n"
+            "에이전트를 띄운 뒤 사용자에게 «세션톡 깨어 있기 켬 — haiku 에이전트가 유지합니다(끄기: /sessiontalk keepalive off)» 한 줄만 알리고 끝내세요.\n"
+            % (_hm(until), cmd))
+
+
+def keepalive_beat(argv, sleep=time.sleep):
+    """(haiku 에이전트가 되풀이 실행) KEEPALIVE_BEAT_S 동안 기다리며 상태를 본다 → CONTINUE 또는 STOP 한 줄. 항상 종료 코드 0."""
+    sid, ka = (argv + ["", ""])[:2]
+    if not S.KEY_RE.match(sid or "") or not re.fullmatch(r"[0-9a-f]{8}", ka or ""):
+        print("STOP 잘못된 인자")
+        return 0
+    try:
+        sess = S.Session(ENGINE, sid)
+    except ValueError:
+        print("STOP 세션 없음")
+        return 0
+    end = time.time() + KEEPALIVE_BEAT_S
+    first = True
+    while True:
+        st = (sess.state() or {}) if sess.active() else None
+        now = time.time()
+        if st is None:
+            print("STOP 세션톡 연결이 해제됐거나 꺼졌습니다")
+            return 0
+        if st.get("keepalive_id") != ka:
+            print("STOP 깨어 있기가 꺼졌거나 다시 켜져 다른 에이전트가 맡았습니다")
+            return 0
+        until = float(st.get("keepalive_until") or 0)
+        if now >= until:
+            print("STOP 깨어 있기 시간이 끝났습니다")
+            return 0
+        if first:
+            sess.update(keepalive_beat_at=now)          # 상태 표시용(잠금 실패해도 무시)
+            first = False
+        if now >= end:
+            print("CONTINUE %s까지 — 같은 명령을 다시 실행하라" % _hm(until))
+            return 0
+        sleep(min(2.0, max(0.05, end - now)))
+
+
 def mode_wait(ev):
     sid = _sid(ev)
     if not sid:
         return 0
-    gone = _parent_watch()
-    sess0 = S.Session(ENGINE, sid)
-    started = time.time()
-    tick = {"due": False, "until": 0.0}
-
-    def should_stop():
-        if gone():
-            return True
-        st = sess0.state() or {}
-        until = float(st.get("keepalive_until") or 0)
-        every = float(st.get("keepalive_every_s") or KEEPALIVE_EVERY_S)
-        if time.time() < until and time.time() - started >= every:
-            tick.update(due=True, until=until)
-            return True
-        return False
-
-    r = S.waiter_run(ENGINE, sid, should_stop=should_stop)
-    if r.get("reason") == "stopped" and tick["due"]:
-        # 깨어 있기 유지 턴 — 사용자가 /sessiontalk keepalive on 으로 켠 동안만. 글을 넣지 않는다(답 결속 없음).
-        sys.stderr.write("[세션톡 깨어 있기] 클라우드 세션 유지 신호입니다(사용자가 켬 · %s까지). 답할 내용이 없습니다 — "
-                         "도구를 쓰지 말고 «유지» 한 단어만 쓰고 바로 끝내세요.\n" % _hm(tick["until"]))
-        sys.stderr.flush()
-        return 2
+    r = S.waiter_run(ENGINE, sid, should_stop=_parent_watch())
     if r.get("reason") != "offer":
         return 0
     # 〔확인〕 asyncRewake + 종료 코드 2 → 쉬는 세션이 깨어나고 stderr 가 Claude 에게 보인다.
@@ -423,6 +471,12 @@ MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait, "kick": mo
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
+    if mode == "keepalive-beat":            # 훅이 아니라 에이전트가 부른다(입력은 인자 · stdin 없음)
+        try:
+            return keepalive_beat(list(argv[2:4]))
+        except Exception as exc:
+            print("STOP 오류 %s" % type(exc).__name__)
+            return 0
     fn = MODES.get(mode)
     if fn is None:
         return 0
