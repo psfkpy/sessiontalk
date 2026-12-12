@@ -6,12 +6,15 @@
 
 이 폴더는 표준 라이브러리만 쓰고, worknote2 `lib/`·`server.py`·pmhub 를 import 하지 않는다.
 
-## 설치 (2단계)
+## 설치
 
-1. `grok plugin marketplace add <이 플러그인을 담은 소스>`
-2. `grok plugin install sessiontalk-grok --trust`
+```bash
+grok plugin install psfkpy/sessiontalk#plugins/grok --trust
+```
 
-기본 주소는 `defaults.json` 의 `https://3.38.60.10/pm/api/v1/st/plugin/v1` 이다. 접두까지 들어 있고, 클라이언트는 그 뒤에 경로를 다시 붙이지 않는다. 개발·시험은 `SESSIONTALK_BASE_URL` 로 가짜 본체 주소를 준다. 본체 주소는 배포 전까지 404 다.
+받아 둔 저장소라면 `grok plugin install <저장소>/plugins/grok --trust`. 훅은 **새 세션부터** 읽는다(2026-12-12 이 서버 Grok CLI 실측 — `sessiontalk-grok` 0.2.0 설치). 마켓플레이스(`grok plugin marketplace add psfkpy/sessiontalk`)에는 Claude 플러그인만 있어 `sessiontalk-grok` 을 찾지 못한다.
+
+기본 주소는 `defaults.json` 의 `https://3-38-60-10.sslip.io/pm/api/v1/st/plugin/v1` 이다(그대로 부르면 401 = 인증 필요 · 정상). 세션톡 화면은 `https://3-38-60-10.sslip.io/pm/st/talk`. 다른 본체를 쓰려면 `SESSIONTALK_BASE_URL`.
 
 ## 쓰는 법
 
@@ -24,21 +27,8 @@
 
 - 기록 형식은 실측 전이다. 입력 칸이 넣은 글과 같지 않으면(더 긴 글, 아직 모르는 접두어) ack `delivered` 는 나가지 않고, 공통 부품이 offered 로 두었다가 다시 시도한다. 접두어가 실측되면 `prefixes` 로만 더한다.
 - 답이 32768자에서 잘린 표식(`… [+N chars]`)이 있으면 그 문자열은 올리지 않는다.
-- 실제 Grok 세션은 띄우지 않았다. 회장님이 손으로 시험할 단계가 아니다.
+- 실제 Grok 세션 시험 진행 중(설치·연결 코드 형식 검사는 실측 · 연결·글 받기·답 올리기는 시험 중).
 
-## 시험
+## 시험(개발 저장소 전용)
 
-가짜 본체는 공용 `devserver/fake_server.py` 다. 이 폴더에서:
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 tests/test_hook.py
-```
-
-공통 부품을 다시 복사할 때(정본을 고친 뒤):
-
-경로는 `sessiontalk_plugin/` 기준이다. `sessiontalk_plugin/grok/...` 를 앞에 붙이면 대상 폴더가 없어 복사하지 않고 끝난다.
-
-```bash
-python3 sessiontalk_plugin/tools/sync_common.py grok/scripts/stplugin.py
-python3 sessiontalk_plugin/tools/sync_common.py grok/scripts/stplugin.py --check
-```
+`tests/test_hook.py` 와 공통 부품 사본 맞추기(`tools/sync_common.py`)는 가짜 본체(`devserver/`)와 공통 부품 정본이 있는 **개발 저장소**에서만 돈다 — 이 공개 저장소에는 없다.
