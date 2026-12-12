@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native hook adapter; no engine launch, queue, or transcript guessing.
+"""Native hook adapter; no engine launch or queue.
 
 UserPromptSubmit records a candidate. PreModelRequest for the same turn must
 follow before receipt is confirmed: another prompt hook may reject the input.
@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,10 +19,91 @@ ENGINE = "codex"
 EVENTS = {"SessionStart", "SessionEnd", "UserPromptSubmit", "PreModelRequest", "Stop", "Interrupt"}
 COMMAND = re.compile(r"^(?:\$sessiontalk|/sessiontalk)(?:[ \t]+([^\r\n]*))?$")
 MAX_INPUT = 1024 * 1024
+MAX_RECEIPT_SCAN = 4 * 1024 * 1024
+HOOK_FRAME = re.compile(r'<hook_prompt hook_run_id="stop:[0-9]+:([^"\r\n]+)">([\s\S]*)</hook_prompt>')
 
 
 def key(value):
     return value if isinstance(value, str) and S.KEY_RE.fullmatch(value) else None
+
+
+def _transcript_anchor(ev, sess):
+    """Pin this engine's append-only transcript before returning a Stop offer."""
+    path = ev.get('transcript_path')
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:
+        if not stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode):
+            return None
+        with open(path, 'rb') as f:
+            info = os.fstat(f.fileno())
+            first = json.loads(f.readline(MAX_INPUT))
+            if first.get('type') != 'session_meta' or first.get('payload', {}).get('id') != sess.key:
+                return None
+            offset = info.st_size
+            f.seek(max(0, offset - 4096))
+            boundary = f.read(offset - f.tell())
+            if not boundary.endswith(b'\n'):
+                return None
+            return {'path': path, 'dev': info.st_dev, 'ino': info.st_ino, 'offset': offset,
+                    'boundary_hash': hashlib.sha256(boundary).hexdigest()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _continuation_receipt(ev, pending, text):
+    """Accept only a fresh, exact native Stop frame from this plugin and turn.
+
+    The JSONL shape is an observed CLI contract, not a generic transcript search.
+    Missing, replaced, truncated, oversized or unfamiliar records fail closed.
+    """
+    anchor = pending.get('transcript')
+    if not isinstance(anchor, dict) or ev.get('transcript_path') != anchor.get('path'):
+        return False
+    if hashlib.sha256(text.encode('utf-8')).hexdigest() != pending.get('text_hash'):
+        return False
+    try:
+        path, offset = anchor['path'], anchor['offset']
+        if not stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode):
+            return False
+        with open(path, 'rb') as f:
+            info = os.fstat(f.fileno())
+            if (info.st_dev, info.st_ino) != (anchor['dev'], anchor['ino']):
+                return False
+            if not 0 < info.st_size - offset <= MAX_RECEIPT_SCAN:
+                return False
+            f.seek(max(0, offset - 4096))
+            if hashlib.sha256(f.read(offset - f.tell())).hexdigest() != anchor['boundary_hash']:
+                return False
+            data = f.read(MAX_RECEIPT_SCAN + 1)
+        if len(data) > MAX_RECEIPT_SCAN or not data.endswith(b'\n'):
+            return False
+        found = False
+        expected_source = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hooks', 'hooks.json')
+        for line in data.splitlines():
+            row = json.loads(line)
+            payload = row.get('payload', {})
+            tid = payload.get('turn_id')
+            if tid is not None and tid != ev.get('turn_id'):
+                return False
+            if row.get('type') == 'session_meta':
+                return False
+            if row.get('type') == 'event_msg' and payload.get('type') in ('task_complete', 'turn_aborted'):
+                return False
+            if row.get('type') != 'response_item' or payload.get('role') != 'user':
+                continue
+            content = payload.get('content')
+            found = False
+            if payload.get('type') != 'message' or not isinstance(content, list) or len(content) != 1:
+                continue
+            item = content[0]
+            if not isinstance(item, dict) or item.get('type') != 'input_text' or not isinstance(item.get('text'), str):
+                continue
+            frame = HOOK_FRAME.fullmatch(item['text'])
+            found = bool(frame and frame.group(1) == expected_source and frame.group(2) == text)
+        return found
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
 
 
 def _locked_event(ev, sess, path):
@@ -69,6 +151,20 @@ def _locked_event(ev, sess, path):
     if event == "PreModelRequest":
         if state.get("receipt"):
             return {}
+        pending = state.get('awaiting')
+        if isinstance(pending, dict):
+            for d in S.open_deliveries(sess):
+                if (d.get('current') and d.get('origin') and d['delivery_id'] == pending.get('delivery_id')
+                        and _continuation_receipt(ev, pending, d['text'])):
+                    # Persist proof before common confirms, so a failed receipt write
+                    # can recover at Stop without replaying the injection.
+                    state.update(model_seen=True, candidate=d['delivery_id'], proof_seen=True)
+                    S.write_json(path, state)
+                    if S.confirm_delivery(sess, d['delivery_id'], 'transcript', turn_id=turn):
+                        state['receipt'] = d['delivery_id']
+                        S.write_json(path, state)
+                    break
+            return {}
         state["model_seen"] = True
         S.write_json(path, state)  # receipt recovery must know the native model event existed
         for d in S.open_deliveries(sess):
@@ -90,8 +186,17 @@ def _locked_event(ev, sess, path):
             if delivery.get("confirmed_at") and delivery.get("engine_turn") == turn else None)
     if receipt != common.get("turn_origin"):
         last = None
+    if state.get('awaiting') and not (state.get('proof_seen') and delivery.get('confirmed_at')
+                                      and delivery.get('engine_turn') == turn and receipt == common.get('turn_origin')):
+        return {}  # an output-only Stop or a duplicate cannot confirm/reinject
+    transcript = _transcript_anchor(ev, sess)
     result = S.turn_end(ENGINE, sess.key, last, via="stop", budget=5.0, turn_id=turn)
-    state["finished"] = bool(result.get("ok") or result.get("inject"))
+    state["finished"] = bool(result.get("ok"))
+    if result.get('inject'):
+        state.update(finished=False, model_seen=False, candidate=None, proof_seen=False,
+                     awaiting={'delivery_id': result['delivery_id'], 'transcript': transcript,
+                               'text_hash': hashlib.sha256(result['inject'].encode('utf-8')).hexdigest()})
+        state.pop('receipt', None)
     S.write_json(path, state)
     if result.get("inject"):
         return {"decision": "block", "reason": result["inject"]}

@@ -310,6 +310,125 @@ class AdapterTests(unittest.TestCase):
         self.event('Stop', 'remote', last_assistant_message='once')
         self.assertEqual([x['text'] for x in self.hub.answers(self.tag)], ['once'])
 
+    def native_offer(self):
+        self.transcript = Path(self.tmp.name) / 'native.jsonl'
+        self.transcript.write_text(json.dumps({'type':'session_meta', 'payload':{'id':SID}}) + '\n')
+        self.append_native({'type':'turn_context', 'payload':{'turn_id':'local'}})
+        self.hub.push(self.tag, 'native continuation question')
+        self.begin('local', 'continue')
+        result = self.event('Stop', 'local', transcript_path=str(self.transcript), last_assistant_message='direct answer')
+        self.assertEqual(result.get('decision'), 'block')
+        return result['reason']
+
+    def append_native(self, row):
+        with self.transcript.open('a') as f:
+            f.write(json.dumps(row) + '\n')
+
+    def native_input(self, text, role='user', hook=None):
+        hook = hook or 'stop:4:' + str(PLUGIN/'hooks/hooks.json')
+        self.append_native({'type':'response_item', 'payload':{'type':'message', 'role':role,
+            'content':[{'type':'input_text', 'text':'<hook_prompt hook_run_id="' + hook + '">' + text + '</hook_prompt>'}]}})
+
+    def native_model(self, turn='local'):
+        return self.event('PreModelRequest', turn, transcript_path=str(self.transcript))
+
+    def test_same_turn_native_continuation_receipt_and_reply(self):
+        text = self.native_offer()
+        self.event('Stop', 'local', last_assistant_message='duplicate direct answer')
+        self.assertEqual(self.hub.answers(self.tag), [])
+        self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
+        self.native_input(text)
+        self.native_model()
+        self.native_model()
+        self.event('Stop', 'local', last_assistant_message='42')
+        self.event('Stop', 'local', last_assistant_message='duplicate')
+        self.assertEqual([x['text'] for x in self.hub.answers(self.tag)], ['42'])
+        self.assertEqual(len(self.hub.acks(self.tag, 'delivered')), 1)
+
+    def test_same_turn_can_deliver_two_distinct_answers(self):
+        text = self.native_offer()
+        self.native_input(text); self.native_model()
+        self.hub.push(self.tag, 'second question')
+        result = self.event('Stop', 'local', transcript_path=str(self.transcript), last_assistant_message='first answer')
+        self.assertEqual(result.get('decision'), 'block')
+        self.native_input(result['reason']); self.native_model()
+        self.event('Stop', 'local', last_assistant_message='second answer')
+        answers = self.hub.answers(self.tag)
+        self.assertEqual([x['text'] for x in answers], ['first answer', 'second answer'])
+        self.assertNotEqual(answers[0]['reply_to'], answers[1]['reply_to'])
+
+    def test_continuation_rejects_non_exact_or_wrong_source_evidence(self):
+        text = self.native_offer()
+        baseline = self.transcript.read_bytes()
+        for role, body, source in [('assistant', text, None), ('user', 'quote: '+text, None),
+                                    ('user', text, 'stop:4:/another/hooks.json'),
+                                    ('user', S.DELIVERY_RE.search(text).group(0), None)]:
+            with self.subTest(role=role, source=source, exact=body==text):
+                self.transcript.write_bytes(baseline)
+                self.native_input(body, role, source); self.native_model()
+                self.event('Stop', 'local', last_assistant_message='not remote')
+                self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
+                self.assertEqual(self.hub.answers(self.tag), [])
+
+    def test_continuation_rejects_wrong_turn_and_later_direct_input(self):
+        text = self.native_offer()
+        self.native_input(text)
+        self.native_model('other')
+        self.assertFalse(any(d.get('confirmed_at') for d in S.open_deliveries(self.sess)))
+        self.append_native({'type':'turn_context', 'payload':{'turn_id':'other'}})
+        self.native_model()
+        self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
+        self.event('UserPromptSubmit', 'manual', prompt='different input')
+        self.native_model('manual')
+        self.event('Stop', 'manual', last_assistant_message='direct answer')
+        self.assertEqual(self.hub.answers(self.tag), [])
+
+    def test_continuation_requires_unchanged_transcript_identity(self):
+        text = self.native_offer()
+        self.native_input(text)
+        replacement = self.transcript.with_suffix('.replacement')
+        replacement.write_bytes(self.transcript.read_bytes())
+        replacement.replace(self.transcript)
+        self.native_model()
+        self.event('Stop', 'local', last_assistant_message='unproven')
+        self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
+        self.assertEqual(self.hub.answers(self.tag), [])
+
+    def test_continuation_interrupt_and_restart_do_not_upload(self):
+        text = self.native_offer()
+        self.native_input(text)
+        self.event('Interrupt', 'local')
+        self.native_model()
+        self.event('Stop', 'local', last_assistant_message='cancelled')
+        self.event('SessionStart')
+        self.native_model()
+        self.event('Stop', 'local', last_assistant_message='resumed')
+        self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
+        self.assertEqual(self.hub.answers(self.tag), [])
+
+    def test_native_receipt_write_failure_recovers_without_reinjection(self):
+        text = self.native_offer()
+        self.native_input(text)
+        real = S.write_json
+        def fail_receipt(path, value):
+            if str(path).endswith('codex.json') and value.get('receipt'):
+                raise OSError('synthetic adapter receipt write failure')
+            return real(path, value)
+        with mock.patch.object(S, 'write_json', side_effect=fail_receipt):
+            with self.assertRaises(OSError):
+                self.native_model()
+        self.event('Stop', 'local', last_assistant_message='recovered native answer')
+        self.assertEqual([x['text'] for x in self.hub.answers(self.tag)], ['recovered native answer'])
+
+    def test_native_closed_turn_record_is_not_receipt(self):
+        text = self.native_offer()
+        self.native_input(text)
+        self.append_native({'type':'event_msg', 'payload':{'type':'task_complete', 'turn_id':'local'}})
+        self.native_model()
+        self.event('Stop', 'local', last_assistant_message='stale')
+        self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
+        self.assertEqual(self.hub.answers(self.tag), [])
+
 
 if __name__ == '__main__':
     unittest.main()
