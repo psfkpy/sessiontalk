@@ -1,101 +1,101 @@
-# 세션톡 Codex 어댑터 시제품
+# 세션톡 Codex CLI 플러그인 — 실험판
 
-공통 부품 연결과 가짜 본체 왕복을 구현했습니다. **운영 배포 승인은 아닙니다.**
-공통 부품 교차 검수 이력과 이번 이식 범위는 `REVIEW_COMMON.md`, 실제 엔진 실측은 아래 절을 봅니다.
-모델 API를 호출하지 않습니다. 사용자가 로그인한 네이티브 Codex의 답을 운반합니다.
+이 플러그인은 ChatGPT 구독으로 로그인한 로컬 Codex CLI와 세션톡 사이에서 글을 운반합니다. 모델 API 키는 필요하지 않습니다.
 
-## 기준과 분리
+**현재 상태:** 공개 커밋 `daeca3a`를 실제 CLI와 운영 세션톡에 연결해 시험했습니다. 설치·연결·턴 종료 시 글 수신·모델 답 생성은 확인했지만, **답의 세션톡 업로드가 실패합니다.** 수신 확인 어댑터 수정 전에는 정상 왕복 제품으로 안내하지 마세요. queue와 쉬는 세션 깨우기는 비활성입니다.
 
-- common 사본: `8e4a8db:sessiontalk_plugin/common/stplugin.py`와 바이트 동일.
-- 작업 베이스 `8e4a8db`, 공통 부품 0.5.0·규격 v0.5입니다.
-- Codex 원형 `6708cdc`와 명령 차단 수정 `7679bca`를 이 베이스로 옮겼습니다.
-- 엔진 폴더만 복사해 실행 가능하며 Python 표준 라이브러리만 씁니다.
-- 8889·pmhub import, 엔진 자식 기동, queue, waiter, companion 경로는 없습니다.
-- `capabilities.idle_receive:false`: 쉬는 창에서는 새 글을 받지 않습니다.
-- holding은 훅에서 common을 호출할 때만 갱신합니다. 자동 연장은 약속하지 않습니다.
+## 확인한 환경
 
-## 설치와 사용 범위
+- Codex CLI `0.177.3`, Linux, Python 3, ChatGPT 구독 로그인.
+- CLI `0.166.0`에서는 설치·활성으로 표시돼도 이 꾸러미의 훅이 0개로 표시됐습니다. `0.177.3`에서는 훅 6개를 인식했습니다. 중간 버전의 지원 여부는 확인하지 않았습니다.
+- 기본 서버: `https://3-38-60-10.sslip.io/pm/api/v1/st/plugin/v1`.
+- 설치는 계정 연결과 별개입니다. 먼저 훅이 실제로 실행되는지 확인하세요.
 
-아직 marketplace 출고·사용자 설치·네이티브 훅 신뢰·운영 연결은 실행하지 않았습니다.
-꾸러미의 plugin.json·hooks·skills·scripts·defaults.json을 함께 배포합니다.
-CLI `/plugins`의 사설 marketplace 설치와 `/hooks` 검토·신뢰 후 사용한다는 경로이며,
-이 저장소 폴더가 곧 marketplace 이름은 아닙니다. 기존 사용자 설정을 덮어쓰지 않습니다.
+## 공개 저장소에서 수동 설치
 
-등록은 CLI `$sessiontalk <연결 코드>` 입력을 UserPromptSubmit 훅이 처리합니다.
-이미 설치 토큰이 있으면 `$sessiontalk`으로 이 세션을 등록합니다.
-본체의 일회용 연결 코드만 입력하며 장기 토큰을 프롬프트에 넣지 않습니다.
-인식한 명령은 성공·실패·잠금 충돌·처리 예외 모두 `decision:block`으로 원문 제출을 막습니다.
-결과는 common의 `line`을 검사한 뒤 사용자 표시용 `systemMessage`에만 싣습니다.
-`additionalContext`는 보내지 않습니다. 스킬이 별도 셸 코드 교환을 수행하지 않습니다.
-직접 인자로 코드를 넘기는 스크립트 명령은 제공하지 않습니다.
-데스크톱 `/sessiontalk` 선택 결과와 CLI 스킬 확장 후 원문은 아직 실측하지 않았습니다.
-훅에서 명령을 관측하지 못하면 스킬은 설치 안내만 하며 등록 성공을 주장하지 않습니다.
-이 차단은 신뢰된 동기 훅이 정상 실행되어 JSON을 반환했을 때의 계약입니다. 훅 미설치·미신뢰·
-기동 실패·시간 초과 때까지 차단한다고 보장하지 않습니다. 원문이 UI나 로컬 기록에 먼저
-저장되는지는 실측 전이므로 기록 삭제도 보장하지 않습니다. 계속 1회용 코드만 사용합니다.
-
-등록 뒤 사용자가 일반 턴을 시작하면 Stop에서 받을 글 한 건을 이어가기 요청으로 냅니다.
-직접 사용자 입력의 답은 업로드하지 않으며 mirror는 이 어댑터에서 지원하지 않습니다.
-운영 본체·common 검수·네이티브 실험이 끝나기 전 실제 사용자 점검용으로 배포하지 않습니다.
-
-## 수신·턴 결속
-
-1. UserPromptSubmit의 `session_id`·`turn_id`와 현재 offered의 **전문 전체 일치**를 확인합니다.
-2. 이 시점에는 common `user_prompt(..., None, turn_id=turn)`을 호출해 직접 입력 턴으로 표시합니다.
-   다른 훅이 입력을 거부할 수 있으므로 아직 confirmed·delivered를 만들지 않습니다.
-3. 같은 turn_id의 PreModelRequest가 오면 offered id·전문 해시·설치 결속을 다시 확인하고,
-   그때 common `user_prompt(..., exact_text, turn_id=turn)`로 수신을 확정합니다.
-   `ok:false`이면 어댑터 receipt를 확정하지 않습니다. Codex의 비교는 공백까지 같은 전문으로
-   유지합니다(common이 허용하는 앞뒤 공백 정규화보다 보수적인 선택).
-4. 같은 턴의 Stop에서만 `turn_end(..., turn_id=turn)`으로 답을 전달합니다. 중단·다른 턴·null 답·중복 Stop·하위 에이전트는
-   원격 답으로 추정하지 않습니다. delivered HTTP 전송은 common의 다음 flush가 담당합니다.
-5. Interrupt는 어댑터에 중단을 먼저 기록한 뒤 공개 함수 `user_prompt(..., None, turn_id=turn)`로
-   답 결속을 닫습니다. 수신 확인은 취소하지 않습니다. common의 origin 필드를 직접 고치지 않습니다.
-   이 방식은 사용자 턴 경계처럼 연속 계수도 초기화합니다. 중단 뒤에는 새 사용자 턴이 있어야 받기를 재개합니다.
-6. transcript 범용 검색·weak_confirm·stop_hook_active만을 증거로 쓰지 않습니다.
-   직접 입력 훅이나 turn_id가 빠지면 확인하지 않아 로컬 offered가 남습니다.
-7. common이 턴 처리를 미루고 새 주입도 없으면 어댑터의 finished를 세우지 않습니다.
-   답의 내구 복구는 common의 answer_retry/turnend가 담당합니다. offer_id 보관·ack 전달도 common이 담당합니다.
-
-이는 공식 훅 계약에 따른 어댑터 설계와 합성 시험 결과입니다. PreModelRequest 관측은
-모델 요청 진입 근거이며 모델이 성공적으로 답했다는 뜻은 아닙니다. Stop continuation에서
-UserPromptSubmit이 다시 오는지·turn_id 연결·다른 훅과의 순서는 실제 엔진 검증이 필요합니다.
-
-`codex.json`(0600)에 턴 번호·입력 해시·delivery id·결속·종료 표지를 보관합니다.
-원문 입력·코드·토큰은 보관하지 않습니다. `codex-adapter.lock`으로 훅을 직렬화합니다.
-공통 부품의 자체 잠금/내구성 문제를 이 잠금이 고친다고 주장하지 않습니다.
-
-## 시험
+`daeca3a`의 루트 marketplace에는 Claude 항목만 있습니다. 따라서 이 판에서는 저장소를 등록하는 것만으로 Codex 플러그인이 설치되지 않습니다. 새로 받은 사본에 Codex용 로컬 catalog를 추가합니다. 아래 디렉터리가 이미 있으면 다른 새 디렉터리 이름을 쓰세요.
 
 ```sh
-# 저장소의 가짜 본체까지 사용하는 합성 시험
-python3 -B -m unittest discover -s sessiontalk_plugin/codex/tests -v
-# codex 폴더만 분리한 뒤: 독립 실행·비활성·manifest 시험
-python3 -I -B -m unittest discover -s tests -p test_scaffold.py -v
-# 공통 정본과 사본 확인(플러그인 모듈 부모에서)
-python3 sessiontalk_plugin/tools/sync_common.py codex/scripts/stplugin.py --check
+codex --version
+codex login status
+# 버전이 오래됐다면 본인의 설치 방식에 맞춰 Codex CLI를 업데이트합니다.
+# npm 설치 사용자: npm install -g @openai/codex@0.177.3
+
+git clone https://github.com/psfkpy/sessiontalk.git sessiontalk-codex-local
+cd sessiontalk-codex-local
+mkdir -p .agents/plugins
+cat > .agents/plugins/marketplace.json <<'JSON'
+{
+  "name": "sessiontalk-codex-local",
+  "plugins": [{
+    "name": "sessiontalk-codex",
+    "source": {"source": "local", "path": "./plugins/codex"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Productivity"
+  }]
+}
+JSON
+codex plugin marketplace add "$PWD"
+codex plugin add sessiontalk-codex@sessiontalk-codex-local
+codex plugin list --json
 ```
 
-통합 시험은 임시 HOME/SESSIONTALK_HOME과 loopback FakeHub만 사용합니다.
-분리된 통합 시험에는 SESSIONTALK_TEST_FAKE_SERVER로 devserver 폴더를 지정할 수 있습니다.
-가짜 본체가 없으면 통합 시험은 skip되므로 독립 실행 통과를 왕복 통과로 세지 않습니다.
+이 명령들은 Codex의 사용자 플러그인 설정·캐시에 설치합니다. 기존 `~/.codex/config.toml` 전체를 덮어쓰지 마세요. 위 catalog 생성은 새 clone 기준입니다. 기존 `.agents/plugins/marketplace.json`이 있는 작업 폴더에서는 덮어쓰지 말고 항목을 합쳐야 합니다.
 
-## 실측과 남은 일
+설치 뒤 새 Codex 세션을 시작합니다. 시작 화면 또는 `/hooks`에서 플러그인의 훅 6개와 실행 스크립트를 검토하고 신뢰합니다. 이 절차를 생략하면 훅은 실행되지 않습니다.
 
-실제 Codex 기동 실험은 **0회**입니다. 별도 승인 뒤 임시 홈·새 테스트 세션에서:
-1. `${PLUGIN_ROOT}` 확장, `PreModelRequest`·`Interrupt` 이벤트 이름/필드,
-   명령 차단 뒤 모델 요청 없음·사용자 표시·로컬 기록 여부를 **실측 필요** 항목으로 확인합니다.
-2. 아래 왕복·중단·재개 순서를 확인합니다.
-스킬 원문/훅 필드 → 명령 1회 등록 → 직접 턴 후 Stop 제공 → 이어진 입력·PreModelRequest·Stop
-동일성 → 다른 훅의 입력 거부 → Interrupt·중복·재개 → 다른 클라이언트 표면 순서로 확인합니다.
-구독 로그인으로만 실행하며 모델 API 키를 요구하지 않습니다. queue는 이 빌드에서 비활성입니다.
-실험별 이벤트 종류·세션/턴 일치 여부만 기록하고 코드·토큰·대화 원문은 진단 로그에 남기지 않습니다.
-공식 Stop 계약에서 숫자로 된 연속 continuation 상한은 확인하지 못했습니다. 현재는 common의
-`consecutive_max` 제한을 사용합니다. 엔진 상한이 확인되면 그보다 한 번 적게 `may_offer`를 제한하는
-시험을 추가합니다. 다른 엔진의 8회 상한을 Codex에도 있다고 가정하지 않습니다.
-공통 부품 0.5.0 사본을 재동기화했습니다. 합성 시험 통과와 실제 엔진에서의 동작은 별도이며,
-리드의 교차 검수·운영 본체 적합성 확인·승인된 네이티브 실험이 남습니다.
+```sh
+codex
+```
 
-근거: [공식 Codex 훅 계약](https://learn.chatgpt.com/docs/hooks) — 2026-12-11 확인.
-특히 UserPromptSubmit.prompt/turn_id, PreModelRequest.turn_id, Stop.last_assistant_message/turn_id,
-Stop continuation 및 다른 훅의 중단 우선 규칙을 사용합니다.
+Codex 입력창에서 먼저 아래를 입력합니다(셸 명령이 아닙니다).
+
+```text
+$sessiontalk status
+```
+
+`Blocked by hook`과 세션톡 상태 줄이 보여야 합니다. 훅 목록이 비어 있거나 모델이 설치 안내를 답하면 연결 코드를 입력하지 마세요.
+
+## 연결과 해제
+
+세션톡 화면 `https://3-38-60-10.sslip.io/pm/st/talk`에서 본인 계정으로 로그인해 일회용 연결 코드를 받습니다. 신뢰된 훅이 실행되는 Codex 입력창에 다음을 넣습니다.
+
+```text
+$sessiontalk <연결 코드>
+```
+
+`<연결 코드>`는 실제 발급값으로 바꾸며 꺾쇠는 입력하지 않습니다. **CLI에서 `/sessiontalk`는 사용자 정의 슬래시 명령으로 등록되지 않습니다.** `0.177.3`에서 `/sessiontalk status`는 `Unrecognized command`였습니다. `$sessiontalk`를 사용하세요.
+
+같은 설치의 토큰이 있으면 새 세션은 `$sessiontalk`만으로 등록합니다. 상태 조회와 해제도 입력창에서 합니다.
+
+```text
+$sessiontalk status
+$sessiontalk leave
+```
+
+연결 명령은 동기 훅이 모델 제출 전에 차단하고 결과만 표시합니다. 훅 미설치·미신뢰·기동 실패까지 차단을 보장하지 않습니다. 일회용 코드만 사용하고 장기 토큰을 입력하지 마세요. UI·입력 이력 등 모든 로컬 저장에서 코드가 사라진다고 보장하지 않습니다.
+
+## 실제 시험 결과와 현재 결함
+
+2026-12-12, 공개 `daeca3a`, CLI `0.177.3`, 운영 도메인, 별도 시험 계정·새 세션:
+
+1. 연결 코드 교환과 세션 등록 성공, 연결 명령 모델 제출 차단.
+2. 쉬는 동안 새 글이 자동 주입되지 않음(이 빌드의 의도된 동작).
+3. 일반 턴 종료 시 세션톡 질문이 Stop 이어가기로 들어감.
+4. 모델은 질문에 맞는 답을 생성했지만, 본체의 글은 `holding`에 남고 답은 업로드되지 않음.
+5. `$sessiontalk leave`로 시험 세션 해제 확인.
+
+Codex는 Stop이 넣은 글을 `<hook_prompt ...>` 사용자 메시지로 감싸 같은 턴에서 계속 처리했습니다. 현재 어댑터는 첫 Stop에서 `finished=true`를 기록하며, 수신 확인도 UserPromptSubmit에서 기록한 후보에 의존합니다. 이 흐름을 실제 이어가기와 맞추는 수정·재시험이 필요합니다. 표시 문자열만으로 delivered를 보내서는 안 됩니다.
+
+## 분리 실행 검사
+
+공개 저장소의 Codex 폴더에서:
+
+```sh
+cd plugins/codex
+python3 -I -B -m unittest discover -s tests -p test_scaffold.py -v
+```
+
+이 검사는 운영 왕복 시험이 아닙니다. 통합 시험에는 별도 FakeHub 모듈이 필요하며, 없으면 skip될 수 있습니다. 개발 저장소 경로 `sessiontalk_plugin/`이나 공개하지 않은 `REVIEW_COMMON.md`를 설치 전제조건으로 삼지 않습니다.
+
+공식 참고: [CLI 플러그인 명령](https://learn.chatgpt.com/docs/cli/reference), [로컬 marketplace](https://developers.openai.com/plugins/build/plugins), [훅 검토·신뢰](https://learn.chatgpt.com/docs/hooks).
