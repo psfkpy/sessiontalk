@@ -11,14 +11,6 @@ AI 코딩 세션(Claude Code · Codex · Grok)을 **세션톡** 채팅방에 연
 
 ## Claude Code 에 설치 (컴퓨터의 Claude Code · 대화형)
 
-Claude Code 2.1.275 이상은 한 줄로:
-
-```
-/plugin install sessiontalk --marketplace psfkpy/sessiontalk
-```
-
-그 이전 판은 두 줄로:
-
 ```
 /plugin marketplace add psfkpy/sessiontalk
 /plugin install sessiontalk@sessiontalk

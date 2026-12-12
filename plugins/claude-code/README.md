@@ -1,4 +1,4 @@
-> 설치: `/plugin install sessiontalk --marketplace psfkpy/sessiontalk` (Claude Code 2.1.275 이상) — 자세한 안내는 저장소 첫 화면 README.
+> 설치: `/plugin marketplace add psfkpy/sessiontalk` 다음 `/plugin install sessiontalk@sessiontalk` — 자세한 안내는 저장소 첫 화면 README.
 
 # 세션톡 — Claude Code 플러그인 (시제품)
 
