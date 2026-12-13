@@ -42,7 +42,12 @@ WAKE_TIMEOUT_S = 20.0        # 중계 호출 상한 — 중계는 GitHub API 를
 
 
 def _wake_url():
-    return str(S.load_config().get("wake_url") or "").rstrip("/")
+    """깨우기 중계 주소 — ~/.sessiontalk/config.json 에 wake_url 키가 있으면 그 값(빈 값 = 끔), 없으면 꾸러미 defaults.json 의 값.
+    〔실측 2026-12-14〕 공통 부품 load_config 는 defaults.json 에서 base_url 만 옮겨 wake_url 이 버려졌다 → 설치본이 늘 no_wake(PR 요청 0건)."""
+    cfg = S.load_config()
+    if "wake_url" in cfg:
+        return str(cfg.get("wake_url") or "").rstrip("/")
+    return str(S._bundled_defaults().get("wake_url") or "").rstrip("/")
 
 
 def _wake_call(op, tag):
