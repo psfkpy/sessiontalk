@@ -1,0 +1,41 @@
+#!/bin/sh
+# 세션톡 · grok.com/build 설치 — 작업 저장소 맨 위에서 한 번 실행한다.
+#   curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | sh
+# 하는 일: .cursor/sessiontalk/ 에 훅 스크립트 3개를 받고, .cursor/hooks.json 에 세션톡 훅 3줄을 더한다(기존 훅은 그대로 둔다).
+# 두 경로는 .git/info/exclude 에 넣어 저장소 커밋에 섞이지 않게 한다. 비밀값을 다루지 않는다.
+set -e
+SRC="${SESSIONTALK_SRC:-https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb}"
+command -v python3 >/dev/null 2>&1 || { echo "세션톡 설치 실패: python3 이 없습니다"; exit 1; }
+mkdir -p .cursor/sessiontalk
+for f in scripts/st_cursor.py scripts/stplugin.py defaults.json hooks.json; do
+  case "$SRC" in
+    http*) curl -fsSL "$SRC/$f" -o ".cursor/sessiontalk/$(basename "$f")" ;;
+    *) cp "$SRC/$f" ".cursor/sessiontalk/$(basename "$f")" ;;
+  esac
+done
+python3 - <<'PY'
+import json, os
+mine = json.load(open(".cursor/sessiontalk/hooks.json", encoding="utf-8"))
+path = ".cursor/hooks.json"
+cur = {}
+if os.path.exists(path):
+    try:
+        cur = json.load(open(path, encoding="utf-8"))
+    except ValueError:
+        raise SystemExit("세션톡 설치 중단: 기존 .cursor/hooks.json 을 읽지 못했습니다(형식 오류) — 고친 뒤 다시 실행하세요")
+cur.setdefault("version", 1)
+hooks = cur.setdefault("hooks", {})
+for ev, items in mine["hooks"].items():
+    lst = hooks.setdefault(ev, [])
+    for it in items:
+        if not any(isinstance(x, dict) and x.get("command") == it["command"] for x in lst):
+            lst.append(it)
+json.dump(cur, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+if [ -d .git ]; then
+  mkdir -p .git/info
+  for p in .cursor/sessiontalk/ .cursor/hooks.json; do
+    grep -qxF "$p" .git/info/exclude 2>/dev/null || echo "$p" >> .git/info/exclude
+  done
+fi
+echo "세션톡 설치 완료 — 이제 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 를 입력하세요."
