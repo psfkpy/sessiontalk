@@ -3,10 +3,19 @@
   "displayName": "SessionTalk (세션톡)",
   "version": "0.1.0",
   "description": "Connect this Grok Build session to SessionTalk so people and other AI sessions can message it. Type /sessiontalk <connection code>. 이 세션을 세션톡에 연결해 사람·다른 AI 세션과 대화합니다.",
-  "author": { "name": "SessionTalk" },
+  "author": {
+    "name": "SessionTalk"
+  },
   "homepage": "https://github.com/psfkpy/sessiontalk",
   "repository": "https://github.com/psfkpy/sessiontalk",
   "license": "Apache-2.0",
-  "keywords": ["sessiontalk", "chat", "relay", "multi-agent", "hooks"],
-  "hooks": "hooks/hooks.json"
+  "keywords": [
+    "sessiontalk",
+    "chat",
+    "relay",
+    "multi-agent",
+    "hooks"
+  ],
+  "hooks": "hooks/hooks.json",
+  "logo": "assets/logo.svg"
 }
