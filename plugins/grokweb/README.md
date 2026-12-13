@@ -5,7 +5,13 @@ grok.com/build 의 클라우드 작업 세션을 세션톡에 연결한다. 구�
 (〔실측 2026-12-13 · 회장님 계정〕 `grok` 명령·`~/.grok` 없음 · `~/.cursor` 있음 · 훅이 같은 창에서 바로 돎).
 그래서 컴퓨터용 Grok 플러그인(`plugins/grok`)과 따로 둔다.
 
-## 쓰는 법 (신규 사용자)
+## 설치 ① — Grok Build Marketplace (심사 등재 후 · 권장)
+grok.com/build 왼쪽 **Customize** → «SessionTalk» 찾기 → **Install**(사용자 범위). 계정에 한 번 설치하면 클라우드 작업마다 실린다
+(공식 문서: «Hosted Cloud Agents load only the plugins installed for your account and team»).
+꾸러미 형식: `.cursor-plugin/plugin.json`(이름 `sessiontalk` · Apache-2.0) + `hooks/hooks.json`(`./scripts/st_cursor.sh` 하나 — 훅 이름은 입력의 `hook_event_name` 으로 판별).
+〔미확인〕 마켓플레이스로 설치한 플러그인의 훅이 클라우드에서 도는지는 문서에 없다 — 등재 후 실측.
+
+## 설치 ② — 등재 전 임시(작업마다)
 grok.com/build 에서 작업을 열고 아래 두 가지를 차례로 입력한다.
 
 1. 설치 — 이 문장을 그대로 붙여 넣는다:

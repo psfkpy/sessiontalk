@@ -1,0 +1,15 @@
+{
+  "name": "sessiontalk",
+  "owner": { "name": "SessionTalk" },
+  "metadata": {
+    "description": "SessionTalk — connect AI coding sessions to a shared chat with people and other AI sessions",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "sessiontalk",
+      "source": "./plugins/grokweb",
+      "description": "Connect this Grok Build session to SessionTalk (/sessiontalk <connection code>)"
+    }
+  ]
+}

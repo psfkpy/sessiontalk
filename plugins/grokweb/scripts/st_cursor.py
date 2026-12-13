@@ -177,10 +177,14 @@ HANDLERS = {"beforeSubmitPrompt": on_prompt, "afterAgentResponse": on_response, 
 
 
 def main(argv):
+    # 훅 이름: 인자(저장소 .cursor/hooks.json 판) 또는 입력의 hook_event_name(마켓플레이스 플러그인 판 — 인자 없는 한 스크립트).
     name = argv[1] if len(argv) > 1 else ""
     out = {"continue": True} if name == "beforeSubmitPrompt" else {}
     try:
         ev = json.loads(sys.stdin.read() or "{}")
+        if not name and isinstance(ev, dict) and isinstance(ev.get("hook_event_name"), str):
+            name = ev["hook_event_name"]
+        out = {"continue": True} if name == "beforeSubmitPrompt" else {}
         if isinstance(ev, dict) and name in HANDLERS:
             key = _key(ev)
             if key:

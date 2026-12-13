@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "beforeSubmitPrompt": [{ "command": "./scripts/st_cursor.sh" }],
+    "afterAgentResponse": [{ "command": "./scripts/st_cursor.sh" }],
+    "stop": [{ "command": "./scripts/st_cursor.sh" }]
+  }
+}

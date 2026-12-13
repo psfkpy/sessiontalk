@@ -7,7 +7,7 @@ set -e
 SRC="${SESSIONTALK_SRC:-https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb}"
 command -v python3 >/dev/null 2>&1 || { echo "세션톡 설치 실패: python3 이 없습니다"; exit 1; }
 mkdir -p .cursor/sessiontalk
-for f in scripts/st_cursor.py scripts/stplugin.py defaults.json hooks.json; do
+for f in scripts/st_cursor.py scripts/stplugin.py defaults.json repo-hooks.json; do
   case "$SRC" in
     http*) curl -fsSL "$SRC/$f" -o ".cursor/sessiontalk/$(basename "$f")" ;;
     *) cp "$SRC/$f" ".cursor/sessiontalk/$(basename "$f")" ;;
@@ -15,7 +15,7 @@ for f in scripts/st_cursor.py scripts/stplugin.py defaults.json hooks.json; do
 done
 python3 - <<'PY'
 import json, os
-mine = json.load(open(".cursor/sessiontalk/hooks.json", encoding="utf-8"))
+mine = json.load(open(".cursor/sessiontalk/repo-hooks.json", encoding="utf-8"))
 path = ".cursor/hooks.json"
 cur = {}
 if os.path.exists(path):
