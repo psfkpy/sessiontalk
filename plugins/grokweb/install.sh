@@ -32,6 +32,11 @@ for ev, items in mine["hooks"].items():
             lst.append(it)
 json.dump(cur, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
+# SESSIONTALK_KEEP=1 = 저장소 방식(설치한 파일을 커밋해 두고 새 작업마다 저절로 실리게) — 제외 목록에 넣지 않는다.
+if [ "${SESSIONTALK_KEEP:-}" = "1" ]; then
+  echo "세션톡 설치 완료(저장소 방식) — .cursor/hooks.json 과 .cursor/sessiontalk/ 를 커밋·푸시하면 새 작업마다 저절로 실립니다."
+  exit 0
+fi
 if [ -d .git ]; then
   mkdir -p .git/info
   for p in .cursor/sessiontalk/ .cursor/hooks.json; do

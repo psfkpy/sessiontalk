@@ -11,6 +11,20 @@ grok.com/build 왼쪽 **Customize** → «SessionTalk» 찾기 → **Install**(�
 꾸러미 형식: `.cursor-plugin/plugin.json`(이름 `sessiontalk` · Apache-2.0) + `hooks/hooks.json`(`./scripts/st_cursor.sh` 하나 — 훅 이름은 입력의 `hook_event_name` 으로 판별).
 〔미확인〕 마켓플레이스로 설치한 플러그인의 훅이 클라우드에서 도는지는 문서에 없다 — 등재 후 실측.
 
+## 설치 ③ — 저장소 방식(마켓플레이스 없이 · 한 번 해 두면 새 작업마다 저절로)
+grok.com/build 클라우드는 작업 저장소의 `.cursor/hooks.json` 훅을 실행한다(실측). 그래서 세션톡 파일을 **저장소에 커밋해 두면**
+그 저장소로 여는 모든 새 작업에 세션톡이 실린다. 두 가지 중 하나:
+
+- **ⓐ 새 저장소로 시작** — GitHub 에서 시작 저장소 `psfkpy/sessiontalk-grok-starter` 를 열고 **Use this template → Create a new repository**
+  (내 계정에 비공개로 만들어도 된다). grok.com/build 에서 그 저장소로 작업을 열면 끝 — 바로 `/sessiontalk <연결 코드>`.
+- **ⓑ 쓰던 저장소에 한 번 넣기** — 그 저장소로 grok.com/build 작업을 열고 이 문장을 붙여 넣는다:
+  ```
+  이 명령을 실행한 뒤, 생긴 .cursor/hooks.json 과 .cursor/sessiontalk 폴더를 "세션톡 연결 추가" 로 커밋하고 푸시해줘: curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | SESSIONTALK_KEEP=1 sh
+  ```
+  다음 작업부터는 설치 없이 `/sessiontalk <연결 코드>` 만.
+
+`SESSIONTALK_KEEP=1` 은 설치 파일을 git 제외 목록에 넣지 않는다(커밋하라고). 업데이트는 같은 문장을 다시 실행해 커밋하면 된다.
+
 ## 설치 ② — 등재 전 임시(작업마다)
 grok.com/build 에서 작업을 열고 아래 두 가지를 차례로 입력한다.
 
