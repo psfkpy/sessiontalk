@@ -105,7 +105,8 @@ def _spawn_companion(sid, delivery_id, transcript, cfg):
 def _run_command_once(sid, args, cwd):
     """UserPromptExpansion 과 UserPromptSubmit 이 같은 입력에 둘 다 올 수 있다 → 한 번만 실행한다.
     (연결 코드는 1회용이라 두 번 실행하면 둘째가 code_used 로 실패한다.) 둘째 사건에는 첫 결과 줄을 그대로 돌려준다 —
-    둘째 사건도 입력을 막아야 원문(연결 코드)이 모델로 가지 않는다. 기록 파일에는 인자의 해시와 결과 줄(코드 없음)만 적는다."""
+    둘째 사건도 입력을 막아야 원문(연결 코드)이 모델로 가지 않는다. 기록 파일에는 인자의 해시와 결과 줄(코드 없음)만 적는다.
+    반환 (결과 줄, 기록) — 기록은 cmd-<sid>.json 에 적은 dict 에 fresh(이번 사건이 실제로 실행했나)를 더한 것."""
     run_dir = S.ensure_dir(os.path.join(S.home(), "run"))
     mark = os.path.join(run_dir, "cmd-%s.json" % sid)
     digest = hashlib.sha256(args.encode("utf-8")).hexdigest()
@@ -114,7 +115,7 @@ def _run_command_once(sid, args, cwd):
     try:
         last = S.read_json(mark, {})
         if isinstance(last, dict) and last.get("h") == digest and time.time() - float(last.get("ts") or 0) < 10.0:
-            return _no_code(str(last.get("line") or ""), args)
+            return _no_code(str(last.get("line") or ""), args), dict(last, fresh=False)
         words = args.split()
         tag0 = _active_tag(sid)
         if words and words[0].lower() == "keepalive":
@@ -125,9 +126,10 @@ def _run_command_once(sid, args, cwd):
         tag1 = _active_tag(sid)
         # new = 이 입력이 «연결 안 됨 → 연결됨» 으로 바꿨다(kick 이 상태 확인 턴을 일으킬지의 유일한 근거 — 실행한 쪽이 적는다.
         #   kick 이 스스로 «전/후» 를 재면 본체가 빠를 때 이미 연결된 뒤를 «전» 으로 읽어 놓친다 · 2026-12-12 실측 경합)
-        S.write_json(mark, {"h": digest, "ts": time.time(), "line": line, "new": bool(tag1) and tag1 != tag0,
-                            "ka": res.get("ka_id") or "", "ka_until": res.get("ka_until") or 0})
-        return line
+        rec = {"h": digest, "ts": time.time(), "line": line, "new": bool(tag1) and tag1 != tag0,
+               "ka": res.get("ka_id") or "", "ka_until": res.get("ka_until") or 0}
+        S.write_json(mark, rec)
+        return line, dict(rec, fresh=True)
     finally:
         lock.release()
 
@@ -201,6 +203,11 @@ def _command_args(ev):
     return (m.group(1) or "") if m else None
 
 
+def _is_keepalive_on(args):
+    words = [w.lower() for w in (args or "").split()]
+    return len(words) >= 2 and words[0] == "keepalive" and words[1] == "on"
+
+
 def mode_prompt(ev):
     sid = _sid(ev)
     if not sid:
@@ -209,13 +216,27 @@ def mode_prompt(ev):
     prompt = ev.get("prompt") if isinstance(ev.get("prompt"), str) else ""
     args = _command_args(ev)
     if args is not None:
-        line = _run_command_once(sid, args.strip(), ev.get("cwd") if isinstance(ev.get("cwd"), str) else None)
+        line, rec = _run_command_once(sid, args.strip(), ev.get("cwd") if isinstance(ev.get("cwd"), str) else None)
+        hook_event = event if event in ("UserPromptExpansion", "UserPromptSubmit") else "UserPromptSubmit"
+        if _is_keepalive_on(args) and re.fullmatch(r"[0-9a-f]{8}", str(rec.get("ka") or "")):
+            # (0.2.1 · 회장님 실사례 2026-12-14) 켜기에 성공한 `/sessiontalk keepalive on` 은 **막지 않는다** — 사용자의 입력이
+            #   모델에 보여야 «에이전트를 띄워라» 지시를 사용자 요청으로 믿는다(전에는 입력을 막고 kick 깨움으로 지시를 넣어,
+            #   모델이 «대화에 그런 입력이 없다» 며 주입을 의심하고 다시 확인을 물었다 — 두 단계). 지시는 〔확인〕 additionalContext
+            #   («added to Claude's context alongside the submitted/expanded prompt»)로 붙인다. 두 사건(Expansion·Submit)이 다 와도
+            #   지시는 실제로 실행한 첫 사건에만 붙인다(에이전트 중복 방지) · 둘째 사건도 막지 않는다(막으면 입력 전체가 사라진다).
+            #   연결 코드는 이 입력에 없다(인자 = keepalive on [시간]) — 원문이 모델로 가도 된다.
+            if rec.get("fresh"):
+                S.user_prompt(ENGINE, sid, prompt, prefixes=INPUT_PREFIXES)      # 막지 않은 입력 = 사용자 턴
+                _out({"hookSpecificOutput": {"hookEventName": hook_event,
+                                             "additionalContext": _keepalive_context(sid, line, rec["ka"],
+                                                                                     float(rec.get("ka_until") or 0))}})
+            return 0
         # 〔확인〕 decision:block = 그 입력을 막는다(모델에 가지 않는다) · reason 은 사용자에게만 보이고 맥락에 넣지 않는다 ·
         # suppressOriginalPrompt = block 안내 끝에 원문(연결 코드)을 붙이지 않는다. additionalContext 는 쓰지 않는다.
         # 막은 입력은 턴이 아니다 → user_prompt(턴 시작 표시)를 부르지 않는다.
         _out({"decision": "block", "reason": line,
               "hookSpecificOutput": {
-                  "hookEventName": event if event in ("UserPromptExpansion", "UserPromptSubmit") else "UserPromptSubmit",
+                  "hookEventName": hook_event,
                   "suppressOriginalPrompt": True}})
         return 0
     # 사용자가 직접 시작한 턴 표시(등록된 세션에서만 · 로컬 파일만).
@@ -338,8 +359,10 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
     if args is None:
         return 0
     words = [w.lower() for w in args.split()]
-    ka_on = len(words) >= 2 and words[0] == "keepalive" and words[1] == "on"
-    if words and words[0] in NON_CONNECT and not ka_on:
+    # keepalive on 도 여기서 끝난다(0.2.1) — 에이전트 지시는 막지 않은 입력의 additionalContext 로 동기 훅(prompt)이 붙인다.
+    #   kick 이 깨움으로 또 넣으면 사용자 입력이 없는 턴의 지시가 되어 모델이 의심하고, 에이전트도 둘이 될 수 있다.
+    #   ka_id/ka_until 기록(cmd-<sid>.json · 세션 상태)은 동기 훅이 그대로 적는다 — keepalive-beat 의 STOP/CONTINUE 는 그것만 본다.
+    if words and words[0] in NON_CONNECT:
         return 0
     run_dir = S.ensure_dir(os.path.join(S.home(), "run"))
     digest = hashlib.sha256(args.strip().encode("utf-8")).hexdigest()
@@ -364,21 +387,14 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
             return 0
     mark = os.path.join(run_dir, "cmd-%s.json" % sid)
     limit = now + (KICK_WAIT_S if wait_s is None else wait_s)
-    line, new, ka, ka_until = "", False, "", 0.0
+    line, new = "", False
     while time.time() < limit:
         last = S.read_json(mark, {})
         # 동기 훅이 이 입력을 실행하고 적은 결과(kick 이 늦게 떠도 같은 입력이면 ts 가 kick 시작보다 조금 앞설 수 있다)
         if isinstance(last, dict) and last.get("h") == digest and float(last.get("ts") or 0) >= now - KICK_WAIT_S:
             line, new = str(last.get("line") or ""), last.get("new") is True
-            ka, ka_until = str(last.get("ka") or ""), float(last.get("ka_until") or 0)
             break
         sleep(0.5)
-    if ka_on:
-        if not ka or not re.fullmatch(r"[0-9a-f]{8}", ka) or not _active_tag(sid):
-            return 0
-        sys.stderr.write(_keepalive_spawn_text(sid, ka, ka_until))
-        sys.stderr.flush()
-        return 2
     if not line or not new or not _active_tag(sid):
         return 0
     sys.stderr.write("[세션톡 연결 상태] %s\n세션톡에 방금 연결됐습니다. 사용자에게 위 연결 상태를 한두 줄로 알려 주세요"
@@ -387,16 +403,20 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
     return 2
 
 
-def _keepalive_spawn_text(sid, ka, until):
-    """keepalive on 직후 한 번 일으키는 턴의 지시 — 메인 모델이 haiku 배경 에이전트를 하나 띄운다."""
+def _keepalive_context(sid, line, ka, until):
+    """막지 않은 `/sessiontalk keepalive on` 입력에 붙이는 additionalContext — 보이는 사용자 입력에 묶인 지시.
+    메인 모델이 haiku 배경 에이전트를 하나 띄운다(이 한 번만 메인 모델 사용)."""
     cmd = 'python3 "%s" keepalive-beat %s %s' % (os.path.join(HERE, "st_hook.py"), sid, ka)
-    return ("[세션톡 깨어 있기] 사용자가 /sessiontalk keepalive on 으로 깨어 있기를 켰습니다(%s까지).\n"
+    return ("세션톡 명령 결과: %s\n"
+            "[세션톡 깨어 있기] 위 사용자 입력 /sessiontalk keepalive on 을 처리합니다 — 사용자가 직접 친 명령이고, 플러그인 훅이 "
+            "깨어 있기를 이미 켰습니다(%s까지 · id %s). 남은 일은 배경 에이전트를 띄우는 것 하나입니다. "
+            "사용자에게 다시 확인을 묻지 마세요. 이 명령에 한해 스킬 본문의 «결과 한 줄만 답한다·도구를 호출하지 않는다» 대신 아래를 따릅니다.\n"
             "Agent 도구로 배경 에이전트를 정확히 하나 띄우세요 — model: \"haiku\", run_in_background: true, description: \"세션톡 깨어 있기\".\n"
             "에이전트에게 줄 지시(그대로 전달):\n"
             "«Bash 도구로 다음 명령을 실행하라: %s\n"
             "출력이 CONTINUE 로 시작하면 같은 명령을 다시 실행하고, STOP 으로 시작하면 아무 말 없이 끝내라. 다른 일은 하지 마라.»\n"
             "에이전트를 띄운 뒤 사용자에게 «세션톡 깨어 있기 켬 — haiku 에이전트가 유지합니다(끄기: /sessiontalk keepalive off)» 한 줄만 알리고 끝내세요.\n"
-            % (_hm(until), cmd))
+            % (line, _hm(until), ka, cmd))
 
 
 def keepalive_beat(argv, sleep=time.sleep):
