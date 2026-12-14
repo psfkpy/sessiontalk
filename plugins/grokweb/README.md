@@ -11,6 +11,7 @@ grok.com/build 의 클라우드 작업 세션을 세션톡에 연결한다. 구�
    ```
    이 명령을 실행해 줘: curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | sh
    ```
+   업데이트는 자동이다(아래 «업데이트»). 새 작업마다 설치를 다시 하기 싫으면 «설치를 남기는 두 가지 방법» 의 ⓑ.
 2. **연결** — **«연결 코드 받기»** 로 받은 줄을 그대로 입력한다:
    ```
    /sessiontalk <연결 코드>
@@ -45,19 +46,34 @@ grok.com/build 왼쪽 **Customize** → «SessionTalk» 찾기 → **Install**(�
 꾸러미 형식: `.cursor-plugin/plugin.json`(이름 `sessiontalk` · Apache-2.0) + `hooks/hooks.json`(`./scripts/st_cursor.sh` 하나 — 훅 이름은 입력의 `hook_event_name` 으로 판별).
 〔미확인〕 마켓플레이스로 설치한 플러그인의 훅이 클라우드에서 도는지는 문서에 없다 — 등재 후 실측.
 
-## 설치 ③ — 저장소 방식(마켓플레이스 없이 · 한 번 해 두면 새 작업마다 저절로)
-grok.com/build 클라우드는 작업 저장소의 `.cursor/hooks.json` 훅을 실행한다(실측). 그래서 세션톡 파일을 **저장소에 커밋해 두면**
-그 저장소로 여는 모든 새 작업에 세션톡이 실린다(그 뒤로는 `/sessiontalk <연결 코드>` 만). 두 가지 중 하나:
+## 업데이트 — 자동(사용자가 할 일 없음)
+설치된 훅(`.cursor/sessiontalk/st_cursor.py` · 판 `TOOL_VERSION`)이 스스로 새 판을 확인한다.
+- 언제: `/sessiontalk <코드>` 연결이 성공했을 때 바로, 그 밖에는 입력 훅에서 6시간에 한 번(`UPDATE_EVERY_S`).
+  grok.com/build 에 «세션 시작» 훅이 있는지는 〔미확인〕이라 입력 훅을 쓴다.
+- 어떻게: `raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/scripts/st_cursor.py` 머리(8KB)의 `TOOL_VERSION` 이 더 크면
+  `st_cursor.py`·`stplugin.py`·`defaults.json`·`repo-hooks.json` 을 받아 **검사**(비지 않음 · `compile()` · JSON · 본문 판 = 머리 판)한 뒤에만
+  같은 폴더 임시 이름 → `os.replace` 로 바꾼다(판 표시 파일을 맨 끝에 — 중간에 끊겨도 다음 확인이 다시 한다). 이전 파일은 세션톡 홈
+  `grokweb_backup/`. 훅 출력을 먼저 내보낸 뒤 **3초 상한**(`UPDATE_BUDGET_S`) 안에서만 하고, 어떤 실패도 조용히 넘어간다.
+- 새 판의 `repo-hooks.json` 에 새 훅이 있으면 `.cursor/hooks.json` 에 더한다(있는 줄은 그대로).
+- 손으로: `python3 .cursor/sessiontalk/st_cursor.py update --force` · 끄기 `SESSIONTALK_AUTO_UPDATE=0` · 받는 곳 바꾸기 `SESSIONTALK_SRC`.
+- `.cursor/sessiontalk/` 에 설치된 것만 바꾼다(개발 저장소 원본·마켓플레이스 판은 건드리지 않는다).
+- 이 클라우드 세션에서 `raw.githubusercontent.com` 에 나갈 수 있는지는 〔미확인〕(설치 한 줄이 curl 로 받으므로 아마 된다 — 안 되면 조용히 옛 판 유지).
 
-- **ⓐ 새 저장소로 시작** — GitHub 에서 시작 저장소 `psfkpy/sessiontalk-grok-starter` 를 열고 **Use this template → Create a new repository**
-  (내 계정에 비공개로 만들어도 된다). grok.com/build 에서 그 저장소로 작업을 열면 끝 — 바로 `/sessiontalk <연결 코드>`.
-- **ⓑ 쓰던 저장소에 한 번 넣기** — 그 저장소로 grok.com/build 작업을 열고 이 문장을 붙여 넣는다:
-  ```
-  이 명령을 실행한 뒤, 생긴 .cursor/hooks.json 과 .cursor/sessiontalk 폴더를 "세션톡 연결 추가" 로 커밋하고 푸시해줘: curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | SESSIONTALK_KEEP=1 sh
-  ```
-  다음 작업부터는 설치 없이 `/sessiontalk <연결 코드>` 만.
+## 설치를 남기는 두 가지 방법
+| | ⓐ 작업마다 설치(기본) | ⓑ 저장소에 한 번 커밋(`SESSIONTALK_KEEP=1`) |
+|---|---|---|
+| 설치 한 줄 | `curl -fsSL …/grokweb/install.sh \| sh` | `curl -fsSL …/grokweb/install.sh \| SESSIONTALK_KEEP=1 sh` 후 «.cursor/hooks.json 과 .cursor/sessiontalk 를 커밋·푸시» |
+| git | `.cursor/sessiontalk/`·`.cursor/hooks.json` 을 `.git/info/exclude` 에(이미 커밋된 `hooks.json` 이면 skip-worktree) — 커밋에 안 섞임 | 커밋된다 |
+| 남는가 | 클라우드가 저장소를 새로 만들면 사라짐 → 그 작업에서 설치 한 줄을 다시 | 새 작업마다 저절로 실림 → `/sessiontalk <코드>` 만 |
+| 업데이트 | 자동(위) | 자동(위) — 바꾼 파일은 **커밋하지 않는다**: 추적 중인 설치 파일에 skip-worktree 를 걸어 사용자 커밋·PR 에 안 섞이게 한다. 커밋된 옛 판은 출발점일 뿐이고 새 세션마다 연결할 때 다시 최신이 된다 |
 
-`SESSIONTALK_KEEP=1` 은 설치 파일을 git 제외 목록에 넣지 않는다(커밋하라고). 업데이트는 같은 문장을 다시 실행해 커밋하면 된다.
+**기본은 ⓐ** — 사용자 저장소에 아무것도 남기지 않고, 한 줄이라 단순하다. 작업마다 설치가 번거로우면 ⓑ 를 한 번 해 둔다
+(업데이트 때문에 다시 커밋할 일은 없다).
+`.cursor/environment.json`(Cursor 클라우드 에이전트의 «install» 명령)이 grok.com/build 에서도 도는지는 **〔미확인〕** — 돈다면 그 `install` 에
+설치 한 줄을 넣어 ⓐ 를 저장소 파일 하나로 자동화할 수 있다(실측 전이라 기본 안내에는 넣지 않았다).
+
+### 시작 저장소(선택)
+GitHub `psfkpy/sessiontalk-grok-starter` 를 **Use this template** 로 만들면 ⓑ 가 이미 된 저장소가 생긴다.
 
 ## 설치 ② — 등재 전 임시(작업마다)
 grok.com/build 에서 작업을 열고 아래 두 가지를 차례로 입력한다.
@@ -123,4 +139,6 @@ grok.com/build 에서 작업을 열고 아래 두 가지를 차례로 입력한�
 ## 시험(개발 저장소 전용)
 `python3 -m unittest discover -s sessiontalk_plugin/grokweb/tests -t sessiontalk_plugin/grokweb/tests` — 가짜 본체(`devserver/`)로
 설치 → 연결 → 후속 글 주입 → 표지 확인 → 답 업로드, 다른 실행 표지 거부, 연속 상한, 깨어 있기 지시,
+스스로 업데이트(연결 때 새 판 적용 · 6시간 간격 · 같은 판 무변경 · 깨진 받기 거부·옛 판 유지 · 망 멈춤에도 상한 안에 끝남 · 끄기 스위치),
+설치 검사·실제 git 저장소에서 커밋된 hooks.json 이 깨끗하게 남음,
 `/sessiontalk <코드>` → 대기 모드 자동 진입·연결 실패 시 막힘·`/sessiontalk wait`/`wait off`/옛 말, 대기 모드(마법 입력·후속 지시·wait 막힘/시간 끝/연결 안 됨·reply 한 번만·턴 끝 이중 올림 없음·따옴표·줄바꿈 답)를 본다.

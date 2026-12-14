@@ -3,16 +3,42 @@
 #   curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | sh
 #   그 뒤 연결은 이 창에 /sessiontalk <연결 코드> (연결 + 대기 모드 자동) · 대기 끄기/켜기 /sessiontalk wait off · /sessiontalk wait
 # 하는 일: .cursor/sessiontalk/ 에 훅 스크립트 3개를 받고, .cursor/hooks.json 에 세션톡 훅 3줄을 더한다(기존 훅은 그대로 둔다).
-# 두 경로는 .git/info/exclude 에 넣어 저장소 커밋에 섞이지 않게 한다. 비밀값을 다루지 않는다.
+# 두 경로는 .git/info/exclude 에 넣어 저장소 커밋에 섞이지 않게 한다(.cursor/hooks.json 이 이미 커밋된 파일이면 skip-worktree 로
+# «바뀜» 표시를 끈다). 받은 파일은 검사(비지 않음·파이썬 문법·JSON)한 뒤에만 바꿔 놓는다. 비밀값을 다루지 않는다.
+# 업데이트: 설치된 훅이 스스로 한다(연결 성공 때·6시간에 한 번 · st_cursor.py update) — 이 한 줄을 다시 돌릴 필요 없다.
 set -e
 SRC="${SESSIONTALK_SRC:-https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb}"
 command -v python3 >/dev/null 2>&1 || { echo "세션톡 설치 실패: python3 이 없습니다"; exit 1; }
+# 하위 폴더에서 돌려도 저장소 맨 위에 깐다(훅 명령은 맨 위 기준 경로)
+if command -v git >/dev/null 2>&1; then
+  TOP=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$TOP" ]; then cd "$TOP"; fi
+fi
 mkdir -p .cursor/sessiontalk
+STAGE=$(mktemp -d .cursor/sessiontalk/.new.XXXXXX)
+trap 'rm -rf "$STAGE"' EXIT
 for f in scripts/st_cursor.py scripts/stplugin.py defaults.json repo-hooks.json; do
   case "$SRC" in
-    http*) curl -fsSL "$SRC/$f" -o ".cursor/sessiontalk/$(basename "$f")" ;;
-    *) cp "$SRC/$f" ".cursor/sessiontalk/$(basename "$f")" ;;
+    http*) curl -fsSL --max-time 60 "$SRC/$f" -o "$STAGE/$(basename "$f")" || { echo "세션톡 설치 실패: $SRC 에서 받지 못했습니다(인터넷 확인)"; exit 1; } ;;
+    *) cp "$SRC/$f" "$STAGE/$(basename "$f")" ;;
   esac
+done
+python3 - "$STAGE" <<'PY'
+import json, os, sys
+for n in ("st_cursor.py", "stplugin.py", "defaults.json", "repo-hooks.json"):
+    data = open(os.path.join(sys.argv[1], n), "rb").read()
+    try:
+        if not data.strip():
+            raise ValueError("empty")
+        if n.endswith(".py"):
+            compile(data, n, "exec")
+        else:
+            json.loads(data.decode("utf-8"))
+    except Exception:
+        raise SystemExit("세션톡 설치 중단: 받은 %s 가 비었거나 깨져 있습니다 — 있던 설치는 그대로입니다" % n)
+PY
+for n in stplugin.py defaults.json repo-hooks.json st_cursor.py; do
+  mv -f "$STAGE/$n" ".cursor/sessiontalk/$n"
 done
 python3 - <<'PY'
 import json, os
@@ -58,7 +84,15 @@ if [ "${SESSIONTALK_KEEP:-}" = "1" ]; then
   [ -z "${PENDING:-}" ] && echo "새 작업에서는 /sessiontalk <코드> 만 입력하면 연결과 대기 모드가 함께 됩니다."
   exit 0
 fi
-if [ -d .git ]; then
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  EX=$(git rev-parse --git-path info/exclude)
+  mkdir -p "$(dirname "$EX")"
+  for p in .cursor/sessiontalk/ .cursor/hooks.json; do
+    grep -qxF "$p" "$EX" 2>/dev/null || echo "$p" >> "$EX"
+  done
+  # 이미 커밋된 .cursor/hooks.json(사용자 훅)에 세션톡 줄을 더했으면 «바뀜» 표시를 끈다 — 이 작업 커밋·PR 에 섞이지 않게
+  if git ls-files --error-unmatch .cursor/hooks.json >/dev/null 2>&1; then git update-index --skip-worktree .cursor/hooks.json; fi
+elif [ -d .git ]; then
   mkdir -p .git/info
   for p in .cursor/sessiontalk/ .cursor/hooks.json; do
     grep -qxF "$p" .git/info/exclude 2>/dev/null || echo "$p" >> .git/info/exclude

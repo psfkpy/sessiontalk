@@ -25,6 +25,14 @@
     python3 .cursor/sessiontalk/st_cursor.py reply <답 번호>  <<'ST_REPLY_END'   답 글은 표준 입력으로(따옴표·줄바꿈 걱정 없음)
 〔그록 세션 자기 진술 2026-12-14〕 셸 명령은 최대 119분 막고 있을 수 있고 그동안 모델은 돌지 않는다(≈토큰 0).
 보편 깨우기는 subscribe_timer 뿐(60초~ · 반복 · «이 에이전트가 쉴 때» 발화) — 대기 고리가 끊기면 타이머가 다시 연다.
+
+스스로 업데이트(사용자가 신경 쓰지 않게):
+    python3 .cursor/sessiontalk/st_cursor.py update [--force]      지금 새 판 확인(--force 면 확인 간격 무시)
+  · 입력 훅이 «/sessiontalk <코드> 연결 성공» 때 바로, 그 밖에는 UPDATE_EVERY_S 에 한 번, 공개 저장소의 이 파일 머리에서 TOOL_VERSION 을 읽어
+    더 새 판이면 st_cursor.py·stplugin.py·defaults.json·repo-hooks.json 을 받아 검사(비지 않음·compile()·JSON)한 뒤에만 바꿔 놓는다.
+    이전 파일은 세션톡 홈(grokweb_backup/)에 둔다. 상한 UPDATE_BUDGET_S · 어떤 실패도 조용히 넘어간다(돌고 있는 설치를 깨지 않는다).
+  · 받는 곳: SESSIONTALK_SRC(시험·거울) → 없으면 공개 저장소. 끄기: SESSIONTALK_AUTO_UPDATE=0.
+  · .cursor/sessiontalk/ 에 설치된 경우에만 돈다(개발 저장소·마켓플레이스 판은 건드리지 않는다).
 """
 import json
 import os
@@ -32,6 +40,9 @@ import random
 import re
 import sys
 import time
+
+# 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 비교한다. 판을 올릴 때 이 값만 올린다.
+TOOL_VERSION = "0.6.0"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -208,6 +219,7 @@ def _connected_enter_wait(sess, key, prompt, line):
     S.user_prompt(ENGINE, key, prompt)
     sess.update(gw_wait="on", gw_wait_pending="on", gw_connect_note=line)
     sess.log("gw_connect_wait")
+    _UPDATE_NOW["force"] = True          # 연결 성공 = 새 판 확인(간격 무시 · 훅 출력을 내보낸 뒤 상한 안에서)
     return {"continue": True, "user_message": line + "\n" + WAIT_ON_LINE}
 
 
@@ -370,6 +382,203 @@ def on_stop(ev, key):
 
 
 HANDLERS = {"beforeSubmitPrompt": on_prompt, "afterAgentResponse": on_response, "stop": on_stop}
+
+
+# ───────────── 스스로 업데이트 ─────────────
+UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb"
+UPDATE_FILES = ("scripts/stplugin.py", "defaults.json", "repo-hooks.json", "scripts/st_cursor.py")   # 판 표시(st_cursor.py)는 맨 끝에 바꾼다
+UPDATE_EVERY_S = 6 * 3600    # 입력 훅에서의 확인 간격(6시간) — 연결 성공 때는 간격 없이 확인한다
+UPDATE_BUDGET_S = 3.0        # 확인+받기 전체 상한 — 훅 시간 제한이 짧다(문서값 〔미확인〕)
+UPDATE_MAX_BYTES = 4 * 1024 * 1024
+VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
+_UPDATE_NOW = {"force": False}
+
+
+def _vtuple(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return ()
+
+
+def _installed_dir():
+    return HERE.replace(os.sep, "/").endswith("/.cursor/sessiontalk")
+
+
+def _fetch(src, rel, deadline, head=False):
+    """src 의 rel 파일 바이트 — 남은 시간 안에서만. 실패는 None."""
+    left = deadline - time.time()
+    if left <= 0.05:
+        return None
+    try:
+        if src.startswith("http://") or src.startswith("https://"):
+            import urllib.request
+            hdr = {"User-Agent": "sessiontalk-grokweb/" + TOOL_VERSION}
+            if head:
+                hdr["Range"] = "bytes=0-8191"
+            req = urllib.request.Request(src.rstrip("/") + "/" + rel, headers=hdr)
+            with urllib.request.urlopen(req, timeout=left) as r:
+                chunks, n = [], 0
+                while True:
+                    if time.time() > deadline:
+                        return None
+                    b = r.read(65536)
+                    if not b:
+                        break
+                    chunks.append(b)
+                    n += len(b)
+                    if n > UPDATE_MAX_BYTES or (head and n >= 8192):
+                        break
+                return b"".join(chunks)
+        with open(os.path.join(src, *rel.split("/")), "rb") as f:
+            return f.read(8192 if head else UPDATE_MAX_BYTES)
+    except Exception:
+        return None
+
+
+def _valid(rel, data):
+    if not data or not data.strip():
+        return False
+    try:
+        if rel.endswith(".py"):
+            compile(data, rel, "exec")
+        elif rel.endswith(".json"):
+            d = json.loads(data.decode("utf-8"))
+            if not isinstance(d, dict) or (rel == "repo-hooks.json" and not isinstance(d.get("hooks"), dict)):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _merge_hooks(target_dir):
+    """새 repo-hooks.json 에 새 훅이 있으면 저장소 .cursor/hooks.json 에 더한다(설치와 같은 규칙 — 있는 줄은 그대로)."""
+    path = os.path.join(os.path.dirname(target_dir), "hooks.json")
+    try:
+        with open(os.path.join(target_dir, "repo-hooks.json"), encoding="utf-8") as f:
+            mine = json.load(f)
+        with open(path, encoding="utf-8") as f:
+            cur = json.load(f)
+    except (OSError, ValueError):
+        return
+    changed = False
+    hooks = cur.setdefault("hooks", {})
+    for ev, items in (mine.get("hooks") or {}).items():
+        lst = hooks.setdefault(ev, [])
+        for it in items:
+            if not any(isinstance(x, dict) and x.get("command") == it.get("command") for x in lst):
+                lst.append(it)
+                changed = True
+    if changed:
+        tmp = path + ".st-new"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cur, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+
+def _hide_tracked(target):
+    """저장소에 커밋해 둔 설치(SESSIONTALK_KEEP=1)면 업데이트로 바뀐 파일을 «바뀜» 에서 숨긴다(skip-worktree) —
+    사용자 작업 커밋·PR 에 섞이지 않게. 커밋된 옛 판은 다음 세션의 출발점일 뿐이고, 그 세션에서 다시 스스로 업데이트한다."""
+    repo = os.path.dirname(os.path.dirname(target))
+    rels = [".cursor/sessiontalk/" + rel.rsplit("/", 1)[-1] for rel in UPDATE_FILES] + [".cursor/hooks.json"]
+    try:
+        import subprocess
+        r = subprocess.run(["git", "ls-files", "--"] + rels, cwd=repo, capture_output=True, text=True, timeout=2)
+        tracked = [x for x in r.stdout.splitlines() if x.strip()] if r.returncode == 0 else []
+        if tracked:
+            subprocess.run(["git", "update-index", "--skip-worktree", "--"] + tracked, cwd=repo,
+                           capture_output=True, timeout=2)
+    except Exception:
+        pass
+
+
+def self_update(force=False, budget=UPDATE_BUDGET_S, target_dir=None):
+    """새 판이면 받아서 바꿔 놓는다. 반환 {"r": skip|throttled|same|unknown|bad|updated|failed, "version": …}.
+    검사를 통과한 파일만 같은 폴더 임시 이름 → os.replace(파일마다 원자적) · 판 표시 파일(st_cursor.py)을 맨 끝에 —
+    중간에 끊겨도 판 표시가 옛 판이라 다음 확인이 다시 한다."""
+    now = time.time()
+    if os.environ.get("SESSIONTALK_AUTO_UPDATE", "1") == "0":
+        return {"r": "skip"}
+    target = target_dir or HERE
+    if target_dir is None and not _installed_dir():
+        return {"r": "skip"}
+    stamp = os.path.join(S.home(), "grokweb_update.json")
+    last = S.read_json(stamp, {}) or {}
+    if not force and 0 <= now - float(last.get("ts") or 0) < UPDATE_EVERY_S:
+        return {"r": "throttled"}
+    try:
+        S.write_json(os.path.join(S.ensure_dir(S.home()), "grokweb_update.json"), {"ts": now, "from": TOOL_VERSION})
+    except OSError:
+        pass
+    deadline = now + budget
+    src = os.environ.get("SESSIONTALK_SRC") or UPDATE_SRC_DEFAULT
+    head = _fetch(src, "scripts/st_cursor.py", deadline, head=True)
+    m = VERSION_RE.search(head.decode("utf-8", "replace")) if head else None
+    if not m:
+        return {"r": "unknown"}
+    rv = m.group(1)
+    if _vtuple(rv) <= _vtuple(TOOL_VERSION):
+        return {"r": "same", "version": rv}
+    got = {}
+    for rel in UPDATE_FILES:
+        data = _fetch(src, rel, deadline)
+        if data is None:
+            return {"r": "unknown", "version": rv}
+        if not _valid(rel, data):
+            return {"r": "bad", "version": rv, "file": rel}
+        got[rel] = data
+    mv = VERSION_RE.search(got["scripts/st_cursor.py"].decode("utf-8", "replace"))
+    if not mv or mv.group(1) != rv:      # 머리와 본문의 판이 다르다(받는 사이에 바뀜) — 다음에
+        return {"r": "bad", "version": rv, "file": "scripts/st_cursor.py"}
+    backup = os.path.join(S.home(), "grokweb_backup")
+    staged = []
+    try:
+        S.ensure_dir(backup)
+        for rel in UPDATE_FILES:
+            name = rel.rsplit("/", 1)[-1]
+            dst = os.path.join(target, name)
+            if os.path.exists(dst):
+                with open(dst, "rb") as f, open(os.path.join(backup, name), "wb") as g:
+                    g.write(f.read())
+            tmp = dst + ".st-new"
+            with open(tmp, "wb") as f:
+                f.write(got[rel])
+            staged.append((tmp, dst))
+        for tmp, dst in staged:
+            os.replace(tmp, dst)
+    except OSError:
+        for tmp, _dst in staged:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        return {"r": "failed", "version": rv}
+    try:
+        _merge_hooks(target)
+    except Exception:
+        pass
+    _hide_tracked(target)
+    try:
+        S.write_json(stamp, {"ts": now, "from": TOOL_VERSION, "to": rv})
+    except OSError:
+        pass
+    return {"r": "updated", "version": rv}
+
+
+def cmd_update(args):
+    try:
+        budget = min(30.0, max(0.1, float(_opt(args, "--budget", UPDATE_BUDGET_S))))
+    except ValueError:
+        budget = UPDATE_BUDGET_S
+    res = self_update(force="--force" in args, budget=budget)
+    r = res.get("r")
+    print({"updated": "세션톡 도구를 새 판 %s 로 바꿨습니다(다음 훅부터 적용)" % res.get("version"),
+           "same": "세션톡 도구 판 %s — 최신입니다" % TOOL_VERSION,
+           "throttled": "세션톡 도구 판 %s — 최근에 확인했습니다(--force 로 다시)" % TOOL_VERSION,
+           "skip": "세션톡 도구 판 %s — 스스로 업데이트가 꺼져 있거나 설치 위치가 아닙니다" % TOOL_VERSION,
+           "bad": "세션톡 새 판 %s 을 받았지만 검사에 실패해 바꾸지 않았습니다(지금 판 %s 그대로)" % (res.get("version"), TOOL_VERSION),
+           }.get(r, "세션톡 도구 판 %s — 새 판을 확인하지 못했습니다(망) · 지금 판 그대로" % TOOL_VERSION))
+    return 0
 
 
 # ───────────── 세션톡 대기 모드(wait · reply) ─────────────
@@ -664,7 +873,7 @@ def cmd_reply(args):
     return 0
 
 
-CLI = {"wait": cmd_wait, "reply": cmd_reply}
+CLI = {"wait": cmd_wait, "reply": cmd_reply, "update": cmd_update}
 
 
 def main(argv):
@@ -697,6 +906,13 @@ def main(argv):
         except OSError:
             pass
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
+    sys.stdout.flush()
+    if name == "beforeSubmitPrompt":
+        # 훅 출력을 먼저 내보낸 뒤 — 연결 성공 때는 바로, 아니면 UPDATE_EVERY_S 에 한 번. 상한 안에서만 · 실패는 조용히.
+        try:
+            self_update(force=_UPDATE_NOW["force"])
+        except Exception:
+            pass
     return 0
 
 
