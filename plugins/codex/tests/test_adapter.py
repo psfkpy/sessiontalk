@@ -24,6 +24,7 @@ try:
 except ImportError:
     fake_server = None
 SID = '11111111-2222-4333-8444-555555555555'
+REAL_WAIT_BUDGET_S = A.WAIT_BUDGET_S
 
 
 @unittest.skipIf(fake_server is None, 'FakeHub is not bundled with the standalone plugin')
@@ -72,7 +73,7 @@ class AdapterTests(unittest.TestCase):
     def test_native_turn_is_stored_by_common_and_passed_to_finish(self):
         text = self.offer()
         self.begin('remote', text)
-        delivery = next(d for d in self.sess.state()['deliveries'].values() if d.get('confirmed_at'))
+        delivery = next(d for d in (self.sess.state().get('deliveries') or {}).values() if d.get('confirmed_at'))
         self.assertEqual(delivery.get('engine_turn'), 'remote')
         with mock.patch.object(S, 'turn_end', wraps=S.turn_end) as end:
             self.event('Stop', 'remote', last_assistant_message='turn bound answer')
@@ -108,13 +109,13 @@ class AdapterTests(unittest.TestCase):
             self.event('Interrupt', 'remote')
         self.assertEqual(boundary.call_args.kwargs['turn_id'], 'remote')
         self.assertIsNone(boundary.call_args.args[2])
-        self.assertTrue(any(d.get('confirmed_at') for d in self.sess.state()['deliveries'].values()))
+        self.assertTrue(any(d.get('confirmed_at') for d in (self.sess.state().get('deliveries') or {}).values()))
         self.event('Stop', 'remote', last_assistant_message='cancelled')
         self.assertEqual(self.hub.answers(self.tag), [])
 
     def test_delivered_ack_has_offered_identity(self):
         text = self.offer()
-        did = next(iter(self.sess.state()['deliveries'].values()))
+        did = next(iter((self.sess.state().get('deliveries') or {}).values()))
         offer_id = did['offer_id']
         self.assertTrue(offer_id)
         self.begin('remote', text)
@@ -428,6 +429,215 @@ class AdapterTests(unittest.TestCase):
         self.event('Stop', 'local', last_assistant_message='stale')
         self.assertEqual(self.hub.acks(self.tag, 'delivered'), [])
         self.assertEqual(self.hub.answers(self.tag), [])
+
+
+@unittest.skipIf(fake_server is None, 'FakeHub is not bundled with the standalone plugin')
+class WaitModeTests(unittest.TestCase):
+    """세션톡 대기 모드: Stop 훅 안에서 기다리다 글이 오면 같은 턴 이어가기로 넣는다(시간 상수는 짧게 바꿔 시험)."""
+    event = AdapterTests.event
+    begin = AdapterTests.begin
+    append_native = AdapterTests.append_native
+    native_input = AdapterTests.native_input
+    native_model = AdapterTests.native_model
+
+    def setUp(self):
+        AdapterTests.setUp(self)
+        for name, value in (('WAIT_BUDGET_S', 8.0), ('WAIT_POLL_S', 0.05)):
+            p = mock.patch.object(A, name, value)
+            p.start(); self.addCleanup(p.stop)
+        self.transcript = Path(self.tmp.name) / 'native.jsonl'
+        self.transcript.write_text(json.dumps({'type':'session_meta', 'payload':{'id':SID}}) + '\n')
+
+    def wait_file(self):
+        return S.read_json(os.path.join(self.sess.dir, 'codex-wait.json'), {})
+
+    def wait_on(self, turn='w', prompt='세션톡 대기 모드'):
+        r = self.event('UserPromptSubmit', turn, prompt=prompt)
+        self.assertNotEqual(r.get('decision'), 'block')            # 켜는 입력은 모델로 간다(그 턴의 Stop 에서 기다림)
+        self.assertEqual(r.get('systemMessage'), A.WAIT_ON_LINE)
+        self.assertTrue(self.wait_file().get('on'))
+        self.event('PreModelRequest', turn, transcript_path=str(self.transcript))
+        return r
+
+    def stop_bg(self, turn='w', last='대기'):
+        import threading
+        box = {}
+        def run():
+            box['r'] = self.event('Stop', turn, transcript_path=str(self.transcript), last_assistant_message=last)
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t, box
+
+    def until(self, cond, timeout=10.0):
+        import time
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def waiting(self):
+        return os.path.exists(os.path.join(self.sess.dir, 'codex-wait.lock'))
+
+    def test_hooks_json_stop_timeout_matches_budget(self):
+        hooks = json.loads((PLUGIN / 'hooks/hooks.json').read_text())
+        stop = hooks['hooks']['Stop'][0]['hooks'][0]
+        self.assertEqual(stop['timeout'], A.WAIT_STOP_TIMEOUT_S)
+        self.assertLess(REAL_WAIT_BUDGET_S + 20, A.WAIT_STOP_TIMEOUT_S)     # 패치 전 상수(570 < 600)
+        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.0')
+
+    def test_wait_commands_on_off_and_not_connected(self):
+        for i, (on, off) in enumerate((('세션톡 대기 모드', '세션톡 대기 끝'), ('$sessiontalk wait', '$sessiontalk wait off'),
+                                       ('  세션톡  대기 모드 ', '/sessiontalk wait off'))):
+            with self.subTest(on=on):
+                self.wait_on('t%d' % i, on)
+                r = self.event('UserPromptSubmit', 'off', prompt=off)
+                self.assertEqual(r.get('decision'), 'block')
+                self.assertEqual(r.get('systemMessage'), A.WAIT_OFF_LINE)
+                self.assertFalse(self.wait_file().get('on'))
+        other = A.handle(dict(session_id='99999999-2222-4333-8444-555555555555', hook_event_name='UserPromptSubmit',
+                              turn_id='x', cwd='/example', prompt='$sessiontalk wait'))
+        self.assertEqual(other.get('decision'), 'block')
+        self.assertEqual(other.get('systemMessage'), A.WAIT_NOT_CONNECTED)
+        # 비슷하지만 다른 입력은 대기 명령이 아니다(모델로 간다·켜지지 않음)
+        self.event('UserPromptSubmit', 'n', prompt='세션톡 대기 모드가 뭐야?')
+        self.assertFalse(self.wait_file().get('on'))
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(A.main(['status']), 0)
+        status = json.loads(out.getvalue())
+        self.assertFalse(status['idle_receive'])
+        self.assertFalse(status['queue_enabled'])
+        self.assertEqual(status['wait_mode'], 'opt_in_stop_hook')
+
+    def test_wait_off_stop_returns_immediately(self):
+        self.begin('plain', 'hello')
+        r = self.event('Stop', 'plain', last_assistant_message='hi')
+        self.assertEqual(r, {})
+        self.assertFalse(self.waiting())
+
+    def test_message_during_wait_injects_then_answer_uploaded_once(self):
+        self.wait_on()
+        t, box = self.stop_bg()
+        self.assertTrue(self.until(self.waiting))
+        self.assertEqual(self.hub.answers(self.tag), [])            # '대기' 같은 턴 끝 답은 올리지 않는다
+        self.hub.push(self.tag, 'question while idle')
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        r = box['r']
+        self.assertEqual(r.get('decision'), 'block')
+        self.assertIn('question while idle', r['reason'])
+        self.assertTrue(S.DELIVERY_RE.search(r['reason']))
+        offered = [d for d in (self.sess.state().get('deliveries') or {}).values() if d.get('via') == 'wait']
+        self.assertEqual(len(offered), 1)
+        # 같은 턴 이어가기 수신 확인 → 답 → 업로드 1회
+        self.native_input(r['reason']); self.native_model('w')
+        t2, box2 = self.stop_bg(last='idle answer')
+        self.assertTrue(self.until(lambda: self.hub.answers(self.tag)))
+        self.assertEqual([x['text'] for x in self.hub.answers(self.tag)], ['idle answer'])
+        self.assertTrue(self.until(lambda: self.hub.acks(self.tag, 'delivered')))
+        self.assertEqual(len(self.hub.acks(self.tag, 'delivered')), 1)
+        self.assertTrue(self.until(self.waiting))                    # 답을 올린 뒤 다시 기다린다
+        self.event('UserPromptSubmit', 'off', prompt='세션톡 대기 끝')
+        t2.join(10)
+        self.assertFalse(t2.is_alive())
+        self.assertEqual(box2['r'], {})
+        self.assertEqual([x['text'] for x in self.hub.answers(self.tag)], ['idle answer'])
+
+    def test_budget_expiry_returns_short_continuation_then_waits_again(self):
+        A.WAIT_BUDGET_S = 0.3
+        self.wait_on()
+        r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='대기')
+        self.assertEqual(r, {'decision': 'block', 'reason': A.WAIT_RENEW_TEXT})
+        self.assertEqual(self.wait_file().get('renews'), 1)
+        self.event('PreModelRequest', 'w', transcript_path=str(self.transcript))
+        r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='대기')
+        self.assertEqual(r, {'decision': 'block', 'reason': A.WAIT_RENEW_TEXT})
+        self.assertEqual(self.wait_file().get('renews'), 2)
+        self.assertEqual(self.hub.answers(self.tag), [])
+        # 이어가기 상한에 닿으면 스스로 끈다
+        with mock.patch.object(A, 'WAIT_RENEW_MAX', 2):
+            self.event('PreModelRequest', 'w', transcript_path=str(self.transcript))
+            r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='대기')
+        self.assertNotIn('decision', r)
+        self.assertIn('최대 이어가기', r.get('systemMessage', ''))
+        self.assertFalse(self.wait_file().get('on'))
+        # 같은 Stop 이 한 번 더 와도 다시 기다리거나 올리지 않는다
+        self.assertEqual(self.event('Stop', 'w', last_assistant_message='대기'), {})
+        self.assertEqual(self.hub.answers(self.tag), [])
+
+    def test_consecutive_cap_stops_waiting_without_injection(self):
+        self.assertEqual(S.load_config().get('consecutive_max'), 8)    # 현행 상한 그대로
+        self.wait_on()
+        self.sess.update(consecutive=8)
+        self.hub.push(self.tag, 'capped question')
+        r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='대기')
+        self.assertNotEqual(r.get('decision'), 'block')
+        self.assertIn('상한(8)', r.get('systemMessage', ''))
+        self.assertFalse(any(d.get('via') == 'wait' for d in (self.sess.state().get('deliveries') or {}).values()))
+        self.assertFalse(self.waiting())
+        # 사용자가 직접 입력하면 상한이 풀리고 그 턴 끝에서 다시 받는다
+        self.begin('direct', 'go on')
+        r = self.event('Stop', 'direct', transcript_path=str(self.transcript), last_assistant_message='ok')
+        self.assertEqual(r.get('decision'), 'block')
+        self.assertIn('capped question', r['reason'])
+
+    def test_cap_reached_during_wait_stops_waiting(self):
+        self.wait_on()
+        t, box = self.stop_bg()
+        self.assertTrue(self.until(self.waiting))
+        self.sess.update(consecutive=8)
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertIn('상한(8)', box['r'].get('systemMessage', ''))
+
+    def test_interrupt_ends_waiting_and_turns_mode_off(self):
+        self.wait_on()
+        t, box = self.stop_bg()
+        self.assertTrue(self.until(self.waiting))
+        self.event('Interrupt', 'w')
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(box['r'], {})
+        self.assertFalse(self.wait_file().get('on'))
+        self.assertEqual(self.wait_file().get('off_reason'), 'interrupt')
+        self.hub.push(self.tag, 'after interrupt')
+        self.begin('next', 'hello')
+        r = self.event('Stop', 'next', last_assistant_message='hi')
+        self.assertEqual(r.get('decision'), 'block')                 # 일반 턴 끝 수신은 그대로
+        self.assertFalse(self.waiting())
+
+    def test_user_prompt_while_waiting_releases_stop(self):
+        self.wait_on()
+        t, box = self.stop_bg()
+        self.assertTrue(self.until(self.waiting))
+        self.event('UserPromptSubmit', 'typed', prompt='a direct question')
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(box['r'], {})
+        self.assertTrue(self.wait_file().get('on'))                  # 대기 모드는 켜진 채 — 그 턴이 끝나면 다시 기다린다
+
+    def test_second_concurrent_stop_does_not_double_wait(self):
+        self.wait_on()
+        t, box = self.stop_bg()
+        self.assertTrue(self.until(self.waiting))
+        r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='dup')
+        self.assertEqual(r, {})
+        self.hub.push(self.tag, 'one message')
+        t.join(10)
+        self.assertEqual(box['r'].get('decision'), 'block')
+        self.assertEqual(len([d for d in (self.sess.state().get('deliveries') or {}).values() if d.get('via') == 'wait']), 1)
+
+    def test_leave_while_waiting_ends_wait(self):
+        self.wait_on()
+        t, box = self.stop_bg()
+        self.assertTrue(self.until(self.waiting))
+        S.set_enabled('codex', SID, False)
+        t.join(10)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(box['r'], {})
 
 
 if __name__ == '__main__':

@@ -515,7 +515,12 @@ def explain(resp, cfg=None):
 def _caps(capabilities):
     """세션 능력 신고(5절 본체 확정). idle_receive = 쉬는 창에서도 글을 받을 수단이 있는가. 빠지면 본체는 false 로 본다."""
     c = capabilities if isinstance(capabilities, dict) else {}
-    return {"idle_receive": bool(c.get("idle_receive", False))}
+    out = {"idle_receive": bool(c.get("idle_receive", False))}
+    # PR 구독판(grokweb_pr)이 넘기는 wake = {"type":"github_pr","pr":"https://github.com/<owner>/<repo>/pull/<n>"} 또는 None(지움).
+    # 키가 없으면 보내지 않는다 — 본체는 «wake 키 없음 = 저장값 유지»(pmhub store._wake_field). 다른 엔진은 넘기지 않는다.
+    if "wake" in c:
+        out["wake"] = c["wake"]
+    return out
 
 
 def is_net_error(resp):
@@ -1121,9 +1126,40 @@ def open_deliveries(sess):
     return sorted(out, key=lambda d: d.get("offered_at") or 0)
 
 
+# 엔진 턴 식별자 정규화. 세션 키(KEY_RE)는 128자까지 받는데 예전에는 확인 기록(engine_turn)에 120자로 **잘라** 적고
+# 비교는 전체 길이로 해서, 121~128자(그 이상도) 턴 id 는 답이 결속되지 않았다(확인은 되는데 답 0건).
+# 이제 저장·비교 두 곳 모두 turn_key 하나를 거친다: 120자 이하는 그대로(기존 기록과 같은 값), 더 길면 고정 길이 지문.
+TURN_ID_MAX = 120
+
+
+def turn_key(turn_id):
+    """엔진 턴 id → 저장·비교용 키(None 은 None). 120자 이하는 문자열 그대로, 넘으면 "tk-"+sha256 앞 40자(43자)."""
+    if turn_id is None:
+        return None
+    s = str(turn_id)
+    if len(s) <= TURN_ID_MAX:
+        return s
+    return "tk-" + hashlib.sha256(s.encode("utf-8", "surrogatepass")).hexdigest()[:40]
+
+
+def turn_matches(turn_id, stored):
+    """지금 턴 id 가 기록된 engine_turn 과 같은 턴인가. 둘 중 하나라도 없으면 False(판정 불가 — 호출부가 정한다).
+    하위 호환: 예전 판이 120자로 잘라 적은 기록(긴 id 의 앞 120자)도 같은 턴으로 본다."""
+    if turn_id is None or stored is None:
+        return False
+    stored = str(stored)
+    if stored == turn_key(turn_id):
+        return True
+    s = str(turn_id)
+    return len(s) > TURN_ID_MAX and stored == s[:TURN_ID_MAX]
+
+
 # 수신 증거의 이름(6A P-1). 강한 증거 = 넣은 글과 **정확히 같은 입력**을 엔진이 받았다는 기록.
 # 약한 증거 = 정황(그 턴이 우리 글로 이어졌을 것) — 설정 weak_confirm 이 켜져 있을 때만 받는다. 그 밖의 이름은 거부한다.
-STRONG_EVIDENCE = ("transcript", "prompt_hook", "user_prompt")
+# engine_followup = 엔진이 «이 실행은 어댑터의 턴 끝 훅이 낸 그 후속 글로 이어 붙인 실행» 임을 실행 식별자로 밝힌다
+#   (예: Cursor식 클라우드 훅 — 다음 실행의 generation_id 가 "stop-hook-followup:<대화>:<글을 넣은 실행 id>:…").
+#   입력 칸 기록을 주지 않는 엔진용이며, 어댑터는 «글을 넣은 그 실행 id» 와 정확히 이어질 때만 이 이름을 쓴다(2026-12-13 실측).
+STRONG_EVIDENCE = ("transcript", "prompt_hook", "user_prompt", "engine_followup")
 WEAK_EVIDENCE = ("stop_hook_active", "turn_without_user_prompt")
 
 
@@ -1160,7 +1196,7 @@ def confirm_delivery_ex(sess, delivery_id, evidence, now=None, turn_id=None, cfg
         d["confirmed_at"] = now
         d["evidence"] = str(evidence)[:40]
         if turn_id is not None:
-            d["engine_turn"] = str(turn_id)[:120]
+            d["engine_turn"] = turn_key(turn_id)
         open_d = (st.get("deliveries") or {}).get(st.get("open_delivery") or "")
         if isinstance(open_d, dict) and open_d.get("msg_id") == mid:
             st["open_delivery"] = None
@@ -1607,8 +1643,8 @@ def _decide(sess, st, cfg, last_text, now, turn_id=None):
     has_text = isinstance(last_text, str) and bool(last_text.strip())
     mirror = st.get("mirror") if st.get("mirror") is not None else bool(cfg.get("mirror"))
     if isinstance(d, dict) and not d.get("answered"):
-        same_turn = not (turn_id is not None and d.get("engine_turn") is not None
-                         and str(turn_id) != str(d.get("engine_turn")))
+        same_turn = (turn_id is None or d.get("engine_turn") is None
+                     or turn_matches(turn_id, d.get("engine_turn")))
         if d.get("confirmed_at") and same_turn:
             held = st.pop("held_answer", None)
             text = last_text if has_text else (held.get("text") if isinstance(held, dict) else None)

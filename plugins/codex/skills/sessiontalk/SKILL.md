@@ -1,6 +1,6 @@
 ---
 name: sessiontalk
-description: Show the result of the Sessiontalk plugin hook when the user explicitly invokes sessiontalk to register this native session or manage its connection.
+description: Show the result of the Sessiontalk plugin hook when the user explicitly invokes sessiontalk to register this native session, manage its connection, or turn wait mode (세션톡 대기 모드) on or off.
 ---
 
 # Sessiontalk
@@ -13,6 +13,21 @@ read authentication files. A blocked input can still remain in local history.
 If no hook result is present, explain that hooks must first be installed and
 trusted using the client's hook UI; do not claim registration succeeded and do
 not perform a second exchange through tools or HTTP.
+
+## Wait mode
+
+`세션톡 대기 모드` or `$sessiontalk wait` turns wait mode on. That input is
+not blocked: reply with one short line only (for example `대기`), do not run
+tools, and end the turn. The plugin's Stop hook then waits for Sessiontalk
+messages (it polls outside the shell sandbox; never start a shell wait, sleep
+loop, timer, or network command yourself).
+
+- If the hook injects a `[세션톡 · …]` message, answer it normally; the answer is
+  relayed back.
+- If the input is exactly `세션톡 대기 계속 — 짧게 '대기' 라고만 답하고 끝내세요`, reply
+  only `대기` and stop. That reply is never posted.
+- `세션톡 대기 끝`, `$sessiontalk wait off` or Esc ends wait mode. The automatic
+  turn caps (consecutive/daily) still apply.
 
 For package status only, resolve `../../scripts/sessiontalk.py` relative to this
 skill directory and run `python3 -I <resolved path> status`. `transport_ready`

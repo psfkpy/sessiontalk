@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stplugin as S
@@ -21,6 +22,22 @@ COMMAND = re.compile(r"^(?:\$sessiontalk|/sessiontalk)(?:[ \t]+([^\r\n]*))?$")
 MAX_INPUT = 1024 * 1024
 MAX_RECEIPT_SCAN = 4 * 1024 * 1024
 HOOK_FRAME = re.compile(r'<hook_prompt hook_run_id="stop:[0-9]+:([^"\r\n]+)">([\s\S]*)</hook_prompt>')
+
+# ── 세션톡 대기 모드(쉬는 창 수신) ──────────────────────────────────────────────
+# Codex CLI 에는 타이머가 없고 기본 셸 샌드박스는 망을 막는다. 훅은 샌드박스 밖에서 돌므로 Stop 훅 **안에서**
+# 본체를 짧게 되풀이 조회하며 기다린다. 글이 오면 decision:block + 넣을 글(같은 턴 이어가기), 예산이 끝나면
+# 아주 짧은 이어가기 글로 같은 턴을 한 번 더 돌려 다음 Stop 에서 다시 기다린다(약 10분에 아주 작은 모델 호출 1회).
+WAIT_ON_PROMPTS = ("세션톡 대기 모드", "세션톡 대기 모드 켜", "세션톡 대기 모드 켬")
+WAIT_OFF_PROMPTS = ("세션톡 대기 끝", "세션톡 대기 모드 끝", "세션톡 대기 모드 꺼", "세션톡 대기 모드 끔")
+WAIT_STOP_TIMEOUT_S = 600     # hooks.json 의 Stop timeout 과 같아야 한다(시험이 대조)
+WAIT_BUDGET_S = 570.0         # 한 번의 Stop 훅에서 기다리는 최대 시간(훅 시작부터) — 제한 시간보다 짧게
+WAIT_POLL_S = 2.0             # 본체 조회 간격
+WAIT_RENEW_MAX = 144          # 이어가기 최대 횟수(≈24시간) — 넘으면 대기 모드를 스스로 끈다
+WAIT_RENEW_TEXT = "세션톡 대기 계속 — 짧게 '대기' 라고만 답하고 끝내세요"
+WAIT_ON_LINE = ("세션톡 대기 모드 켬 — 이 턴이 끝나면 세션톡 글을 기다립니다(약 %d초마다 짧은 '대기' 응답 1회). "
+                "끄려면 Esc 또는 «세션톡 대기 끝»" % int(WAIT_BUDGET_S))
+WAIT_OFF_LINE = "세션톡 대기 모드 끔"
+WAIT_NOT_CONNECTED = "세션톡 대기 모드: 아직 세션톡에 연결돼 있지 않습니다 — $sessiontalk <연결 코드> 로 먼저 연결하세요"
 
 
 def key(value):
@@ -146,6 +163,12 @@ def _locked_event(ev, sess, path):
         # Cancel reply binding through a public common boundary; receipt stays confirmed.
         S.user_prompt(ENGINE, sess.key, None, turn_id=turn)
         return {}
+    if event == "Stop" and state.get("wait_renew"):
+        # 대기 이어가기 글('대기')로 돈 턴의 끝 — 그 답은 올리지 않고 다시 기다린다.
+        state["wait_renew"] = False
+        state["finished"] = True
+        S.write_json(path, state)
+        return {"_wait": True} if not state.get("interrupted") and _wait_on(sess) else {}
     if state.get("interrupted") or state.get("finished"):
         return {}
     if event == "PreModelRequest":
@@ -183,24 +206,197 @@ def _locked_event(ev, sess, path):
     receipt = state.get("receipt") or state.get("candidate")
     delivery = (common.get("deliveries") or {}).get(receipt) or {}
     last = (ev.get("last_assistant_message")
-            if delivery.get("confirmed_at") and delivery.get("engine_turn") == turn else None)
+            if delivery.get("confirmed_at") and S.turn_matches(turn, delivery.get("engine_turn")) else None)
     if receipt != common.get("turn_origin"):
         last = None
     if state.get('awaiting') and not (state.get('proof_seen') and delivery.get('confirmed_at')
-                                      and delivery.get('engine_turn') == turn and receipt == common.get('turn_origin')):
+                                      and S.turn_matches(turn, delivery.get('engine_turn'))
+                                      and receipt == common.get('turn_origin')):
         return {}  # an output-only Stop or a duplicate cannot confirm/reinject
     transcript = _transcript_anchor(ev, sess)
     result = S.turn_end(ENGINE, sess.key, last, via="stop", budget=5.0, turn_id=turn)
     state["finished"] = bool(result.get("ok"))
     if result.get('inject'):
-        state.update(finished=False, model_seen=False, candidate=None, proof_seen=False,
-                     awaiting={'delivery_id': result['delivery_id'], 'transcript': transcript,
-                               'text_hash': hashlib.sha256(result['inject'].encode('utf-8')).hexdigest()})
-        state.pop('receipt', None)
+        _mark_injected(state, result, transcript)
     S.write_json(path, state)
     if result.get("inject"):
         return {"decision": "block", "reason": result["inject"]}
-    return {"systemMessage": result["notice"]} if result.get("notice") else {}
+    if result.get("notice"):
+        return {"systemMessage": result["notice"]}
+    if result.get("ok") and _wait_on(sess):
+        return {"_wait": True}      # 어댑터 잠금을 놓은 뒤 _wait_loop 가 기다린다
+    return {}
+
+
+def _mark_injected(state, result, transcript):
+    """같은 턴 이어가기로 글을 넣었다 — 다음 PreModelRequest 가 기록에서 그 글을 확인할 때까지 기다린다."""
+    state.update(finished=False, model_seen=False, candidate=None, proof_seen=False, wait_renew=False,
+                 awaiting={'delivery_id': result['delivery_id'], 'transcript': transcript,
+                           'text_hash': hashlib.sha256(result['inject'].encode('utf-8')).hexdigest()})
+    state.pop('receipt', None)
+
+
+# ── 대기 모드 상태(세션 폴더의 codex-wait.json) — codex.json 은 입력마다 새로 쓰므로 따로 둔다 ──
+def _wait_path(sess):
+    return os.path.join(sess.dir, "codex-wait.json")
+
+
+def _wait_state(sess):
+    w = S.read_json(_wait_path(sess), {})
+    return w if isinstance(w, dict) else {}
+
+
+def _wait_on(sess):
+    return bool(_wait_state(sess).get("on"))
+
+
+def _wait_set(sess, on, why, **extra):
+    w = _wait_state(sess)
+    if on:
+        w = {"on": True, "since": time.time(), "renews": 0}
+    else:
+        if not w.get("on"):
+            return False
+        w.update(on=False, off_ts=time.time(), off_reason=why)
+    w.update(extra)
+    S.write_json(_wait_path(sess), w)
+    sess.log("codex_wait", on=bool(on), why=why)
+    return True
+
+
+def _wait_touch(sess, **fields):
+    w = _wait_state(sess)
+    if w.get("on"):
+        w.update(fields)
+        S.write_json(_wait_path(sess), w)
+
+
+def wait_match(ev):
+    """대기 모드 켬/끔 입력이면 'on'|'off', 아니면 None. 낱말 사이 공백만 무시하고 전체가 정확히 같아야 한다."""
+    if not isinstance(ev, dict) or ev.get("hook_event_name") != "UserPromptSubmit":
+        return None
+    prompt = ev.get("prompt")
+    if not isinstance(prompt, str):
+        return None
+    p = " ".join(prompt.split())
+    if p in WAIT_ON_PROMPTS:
+        return "on"
+    if p in WAIT_OFF_PROMPTS:
+        return "off"
+    m = COMMAND.fullmatch(prompt.strip())
+    words = (m.group(1) or "").split() if m else []
+    if words and words[0].lower() == "wait" and len(words) <= 2:
+        rest = [w.lower() for w in words[1:]]
+        if rest in ([], ["on"]):
+            return "on"
+        if rest == ["off"]:
+            return "off"
+    return None
+
+
+def _wait_block(sess, cfg):
+    """지금 기다리면 안 되는 사유(None = 기다려도 됨): off · inactive · ended · binding · consecutive|daily(자동 턴 상한)."""
+    if not _wait_on(sess):
+        return "off"
+    if not sess.active():
+        return "inactive"
+    st = sess.state() or {}
+    if st.get("ended"):
+        return "ended"
+    if not S.binding_ok(sess, st):
+        return "binding"
+    return S.caps_check(st, cfg)
+
+
+def wait_cap_line(kind, cfg):
+    head = ("하루 자동 턴 상한(%d)" % int(cfg.get("daily_max", 100)) if kind == "daily"
+            else "연속 자동 턴 상한(%d)" % int(cfg.get("consecutive_max", 8)))
+    return "세션톡 대기 모드: %s에 닿아 기다림을 멈췄습니다 — 이 창에 직접 입력하면 상한이 풀리고 대기가 이어집니다" % head
+
+
+def _wait_loop(ev, sess, path, t0, sleep=None, clock=None):
+    """Stop 훅 안에서 기다린다(어댑터 잠금 밖 — 그동안 Interrupt·입력 훅이 막히지 않게). 반환은 Stop 훅 출력.
+    · 글이 오면: 잠금을 잡고 같은 턴이 그대로인지 본 뒤 common turn_end 로 한 건 offer → decision:block(넣을 글).
+    · 예산(훅 시작부터 WAIT_BUDGET_S)이 끝나면: decision:block + 짧은 이어가기 글 — 다음 Stop 이 다시 기다린다.
+    · 대기 끝·중단(Interrupt)·새 입력·연결 해제·세션 종료·자동 턴 상한이면: {} (턴을 그대로 끝낸다)."""
+    sleep = sleep or time.sleep
+    clock = clock or time.time
+    turn = key(ev.get("turn_id"))
+    started = clock()
+    deadline = t0 + WAIT_BUDGET_S
+    wlock = S.FileLock(os.path.join(sess.dir, "codex-wait.lock"), stale_s=30)
+    if not turn or not wlock.acquire(0):
+        return {}                   # 이미 다른 Stop 훅이 기다리는 중 — 두 길로 받지 않는다
+    try:
+        cfg = S.load_config()
+        api = S.Api(cfg)
+        S.notify_status(sess, api, "waiting")
+        while True:
+            wlock.heartbeat()
+            cfg = S.load_config()
+            w = _wait_state(sess)
+            why = _wait_block(sess, cfg)
+            if why in ("consecutive", "daily"):
+                return {"systemMessage": wait_cap_line(why, cfg)}
+            if why or float(w.get("prompt_ts") or 0) >= started or float(w.get("interrupt_ts") or 0) >= started:
+                return {}
+            if S.inbox_count(sess) > 0:
+                out = _wait_offer(ev, sess, path, turn)
+                if out is not None:
+                    return out
+            if clock() >= deadline:
+                return _wait_renew(ev, sess, path, turn)
+            sleep(max(0.01, min(WAIT_POLL_S, deadline - clock())))
+            S.sync(sess, cfg, api, deadline=time.time() + 5.0, fetch=True)
+    finally:
+        wlock.release()
+
+
+def _wait_locked(sess, path, turn, fn):
+    """어댑터 잠금 안에서 fn(state). 잠금 실패면 None(다음 바퀴에 다시), 그 사이 턴이 바뀌었으면 {}."""
+    lock = S.FileLock(os.path.join(sess.dir, "codex-adapter.lock"), stale_s=120)
+    if not lock.acquire(5.0):
+        return None
+    try:
+        state = S.read_json(path, {})
+        if (not isinstance(state, dict) or state.get("turn") != turn or state.get("interrupted")
+                or state.get("binding") != S.current_binding()):
+            return {}               # 그 사이 새 턴·중단·계정 변경 — 이 Stop 은 그냥 끝낸다
+        return fn(state)
+    finally:
+        lock.release()
+
+
+def _wait_offer(ev, sess, path, turn):
+    def fn(state):
+        result = S.turn_end(ENGINE, sess.key, None, via="wait", budget=5.0, fetch=False, turn_id=turn)
+        if result.get("inject"):
+            _mark_injected(state, result, _transcript_anchor(ev, sess))
+            S.write_json(path, state)
+            _wait_touch(sess, last_offer_ts=time.time())
+            return {"decision": "block", "reason": result["inject"]}
+        if result.get("notice"):
+            return {"systemMessage": result["notice"]}      # 자동 턴 상한 — 기다림을 멈추고 안내만
+        return None                 # 아직 넣을 수 없는 글(임대 미확인 등) — 계속 기다린다
+    return _wait_locked(sess, path, turn, fn)
+
+
+def _wait_renew(ev, sess, path, turn):
+    renews = int(_wait_state(sess).get("renews") or 0) + 1
+    if renews > WAIT_RENEW_MAX:
+        _wait_set(sess, False, "renew_max")
+        return {"systemMessage": "세션톡 대기 모드: 최대 이어가기 횟수(%d)에 닿아 껐습니다 — 다시 켜려면 «세션톡 대기 모드»"
+                % WAIT_RENEW_MAX}
+
+    def fn(state):
+        state.update(wait_renew=True, finished=False, model_seen=False, candidate=None, proof_seen=False)
+        state.pop("awaiting", None)
+        state.pop("receipt", None)
+        S.write_json(path, state)
+        _wait_touch(sess, renews=renews, last_renew_ts=time.time())
+        return {"decision": "block", "reason": WAIT_RENEW_TEXT}
+    out = _wait_locked(sess, path, turn, fn)
+    return out if out is not None else {}
 
 
 def command_match(ev):
@@ -225,7 +421,8 @@ def block_command(line):
 
 
 def handle(ev):
-    command = command_match(ev)
+    # 대기 모드 켬은 모델로 보내는 입력이라(그 턴의 Stop 에서 기다린다) 명령 차단 규칙에서 뺀다. 끔은 _handle 이 막는다.
+    command = command_match(ev) if wait_match(ev) is None else None
     try:
         result = _handle(ev)
     except Exception:
@@ -245,7 +442,15 @@ def _handle(ev):
         return {}
     sess = S.Session(ENGINE, sid)
     prompt = ev.get("prompt")
-    command = command_match(ev)
+    t0 = time.time()
+    wait_word = wait_match(ev)
+    if wait_word == "off":
+        if sess.active():
+            _wait_set(sess, False, "user")
+        return block_command(WAIT_OFF_LINE)
+    if wait_word == "on" and not sess.active():
+        return block_command(WAIT_NOT_CONNECTED)
+    command = command_match(ev) if wait_word is None else None
     if command:
         lock = S.FileLock(os.path.join(S.home(), "codex-command-" + sid + ".lock"), stale_s=120)
         if not lock.acquire(0):
@@ -269,20 +474,39 @@ def _handle(ev):
         return block_command(command_line(result["line"], prompt))
     if not sess.active():
         return {}
+    event = ev["hook_event_name"]
+    if wait_word == "on":
+        _wait_set(sess, True, "user")
+    elif event == "UserPromptSubmit":
+        _wait_touch(sess, prompt_ts=time.time())      # 기다리던 Stop 훅은 새 입력을 보면 물러난다
+    elif event == "Interrupt":
+        _wait_set(sess, False, "interrupt", interrupt_ts=time.time())
+    elif event in ("SessionStart", "SessionEnd"):
+        _wait_set(sess, False, event.lower())
+    path = os.path.join(sess.dir, "codex.json")
     lock = S.FileLock(os.path.join(sess.dir, "codex-adapter.lock"), stale_s=120)
     if not lock.acquire(0):
         return {}
     try:
-        return _locked_event(ev, sess, os.path.join(sess.dir, "codex.json"))
+        result = _locked_event(ev, sess, path)
     finally:
         lock.release()
+    if result.get("_wait"):
+        result = _wait_loop(ev, sess, path, t0)
+    if wait_word == "on":
+        # 켜는 입력은 막지 않고 모델로 보낸다 — 이 턴이 끝나는 Stop 에서 기다리기 시작한다.
+        result = dict(result, systemMessage=WAIT_ON_LINE)
+    return result
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if args == ["status"]:
+        # idle_receive 는 본체 등록 신고와 같게 false: 쉬는 창 수신은 사용자가 켠 «대기 모드»의 Stop 훅 안에서만 일어난다.
         print(json.dumps({"ok": True, "phase": "prototype", "transport_ready": True,
-                          "release_ready": False, "queue_enabled": False, "idle_receive": False}))
+                          "release_ready": False, "queue_enabled": False, "idle_receive": False,
+                          "wait_mode": "opt_in_stop_hook", "wait_budget_s": WAIT_BUDGET_S,
+                          "wait_poll_s": WAIT_POLL_S}))
         return 0
     if len(args) != 2 or args[0] != "hook" or args[1] not in EVENTS:
         print(json.dumps({"ok": False, "line": "세션톡 명령은 설치된 스킬의 입력창에서 사용하세요."}, ensure_ascii=False))

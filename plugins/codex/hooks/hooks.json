@@ -1,5 +1,5 @@
 {
-  "description": "Sessiontalk native turn adapter; idle queue disabled; common 0.5.0 prototype awaiting cross-review and native experiments.",
+  "description": "Sessiontalk native turn adapter; idle queue disabled; opt-in wait mode keeps the Stop hook polling (up to 570 s of the 600 s timeout); common 0.5.0 prototype awaiting cross-review and native experiments.",
   "hooks": {
     "SessionStart": [
       {
@@ -51,7 +51,7 @@
           {
             "type": "command",
             "command": "python3 -I \"${PLUGIN_ROOT}/scripts/sessiontalk.py\" hook Stop",
-            "timeout": 20
+            "timeout": 600
           }
         ]
       }
