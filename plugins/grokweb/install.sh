@@ -1,6 +1,7 @@
 #!/bin/sh
 # 세션톡 · grok.com/build 설치 — 작업 저장소 맨 위에서 한 번 실행한다.
 #   curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | sh
+#   그 뒤 연결은 이 창에 /sessiontalk <연결 코드> (연결 + 대기 모드 자동) · 대기 끄기/켜기 /sessiontalk wait off · /sessiontalk wait
 # 하는 일: .cursor/sessiontalk/ 에 훅 스크립트 3개를 받고, .cursor/hooks.json 에 세션톡 훅 3줄을 더한다(기존 훅은 그대로 둔다).
 # 두 경로는 .git/info/exclude 에 넣어 저장소 커밋에 섞이지 않게 한다. 비밀값을 다루지 않는다.
 set -e
@@ -54,6 +55,7 @@ fi
 if [ "${SESSIONTALK_KEEP:-}" = "1" ]; then
   echo "세션톡 설치 완료(저장소 방식) — .cursor/hooks.json 과 .cursor/sessiontalk/ 를 커밋·푸시하면 새 작업마다 저절로 실립니다."
   [ -n "${PENDING:-}" ] && echo "세션톡 연결은 다음 대화에서 저절로 됩니다."
+  [ -z "${PENDING:-}" ] && echo "새 작업에서는 /sessiontalk <코드> 만 입력하면 연결과 대기 모드가 함께 됩니다."
   exit 0
 fi
 if [ -d .git ]; then
@@ -64,7 +66,7 @@ if [ -d .git ]; then
 fi
 if [ -n "${PENDING:-}" ]; then
   echo "세션톡 설치 완료 — 연결은 이 대화가 다음으로 이어질 때 저절로 됩니다."
-  echo "연결 뒤 «세션톡 대기 모드»(반복 타이머 sessiontalk-wait) 로 들어가면 세션톡 글을 기다렸다가 답합니다. 끄기: «세션톡 대기 끝»"
+  echo "연결 뒤 대기 모드(반복 타이머 sessiontalk-wait)로 세션톡 글을 기다렸다가 답합니다. 끄기: /sessiontalk wait off · 다시 켜기: /sessiontalk wait"
 else
-  echo "세션톡 설치 완료 — 이제 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 를 입력하세요."
+  echo "세션톡 설치 완료 — 이제 세션톡 화면에서 연결 코드를 받아 이 창에 /sessiontalk <코드> 를 입력하세요(연결되면 대기 모드가 저절로 켜집니다 · 끄기 /sessiontalk wait off)."
 fi

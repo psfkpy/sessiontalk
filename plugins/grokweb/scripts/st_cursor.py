@@ -15,6 +15,11 @@
     답 = 그 실행의 afterAgentResponse text.
 상태·잠금·재시도·결속은 같은 폴더 stplugin.py(공통 부품 사본)가 한다. 어떤 실패도 세션을 막지 않는다.
 
+명령 체계(다른 엔진과 같은 한 벌 — 사용자가 이 창에 입력):
+    /sessiontalk <연결 코드>     연결 + 대기 모드 자동 진입(입력은 모델로 가고, 턴 끝 훅이 대기 지시를 후속 글로 넣는다)
+    /sessiontalk wait [on|off]   대기 모드 켬(다시 켬) / 끔      (옛 말 «세션톡 대기 모드» / «세션톡 대기 끝» 도 같은 뜻)
+    /sessiontalk status | leave  상태 / 떠나기(공통 부품)
+
 세션톡 대기 모드(모델이 직접 부르는 명령 · 저장소 맨 위에서):
     python3 .cursor/sessiontalk/st_cursor.py wait [--max-min N]        받은 글이 올 때까지 막고 있다가 글·답 번호를 찍고 끝난다
     python3 .cursor/sessiontalk/st_cursor.py reply <답 번호>  <<'ST_REPLY_END'   답 글은 표준 입력으로(따옴표·줄바꿈 걱정 없음)
@@ -43,7 +48,11 @@ KEEPALIVE_MAX_H = 24.0
 # 대기 모드 마법 입력 — 첫 줄이 이 말로 시작하면(타이머 프롬프트는 뒤에 안내를 붙인다). /sessiontalk wait [off] 도 같다.
 WAIT_ON_WORDS = "세션톡 대기 모드"
 WAIT_OFF_WORDS = "세션톡 대기 끝"
+WAIT_ON_CMD = "/sessiontalk wait"
+WAIT_OFF_CMD = "/sessiontalk wait off"
 WAIT_TIMER = "sessiontalk-wait"
+# 코드가 아닌 /sessiontalk 첫 낱말 — 이것들이 아니면 연결 코드로 보고, 연결이 되면 대기 모드로 들어간다
+NON_CODE_WORDS = ("status", "on", "off", "leave", "mirror", "keepalive", "wait")
 WAIT_DEFAULT_MIN = 55.0      # 한 번 막고 있는 시간 — 셸 상한(119분)보다 한참 짧게
 WAIT_MAX_MIN = 115.0
 REPLY_ID_RE = re.compile(r"^d[0-9a-f]{12}$")
@@ -121,18 +130,22 @@ def _wait_word(prompt):
     return None
 
 
+WAIT_ON_LINE = "세션톡 대기 모드 켬 — 이 창은 세션톡 글을 기다리는 전용 창이 됩니다(끄려면 %s)" % WAIT_OFF_CMD
+
+
 def _wait_switch(key, word, prompt, joined=None):
     """대기 모드 켬/끔 — 입력은 모델로 보낸다(모델이 타이머·대기 명령을 써야 한다). 턴 끝 훅이 정확한 지시를 후속 글로 넣는다.
     beforeSubmitPrompt 는 입력을 통과/차단만 할 수 있고 글을 바꿔 쓸 수 없다(출력 칸 continue·user_message 뿐 — 이 파일 실측 주석)."""
     sess = _session(key)
     if sess is None or not sess.active():
-        line = "세션톡 대기 모드: 아직 세션톡에 연결돼 있지 않습니다 — 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 로 연결하세요"
+        line = ("세션톡 대기 모드: 아직 세션톡에 연결돼 있지 않습니다 — 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 로 연결하세요"
+                "(연결되면 대기 모드가 저절로 켜집니다)")
         return {"continue": True, "user_message": (joined + "\n" + line) if joined else line}
     S.user_prompt(ENGINE, key, prompt)
-    sess.update(gw_wait=word, gw_wait_pending=word)
+    sess.update(gw_wait=word, gw_wait_pending=word, gw_connect_note=None)
     sess.log("gw_wait_switch", word=word)
-    line = ("세션톡 대기 모드 켬 — 이 창은 세션톡 글을 기다리는 전용 창이 됩니다(끄려면 «%s»)" % WAIT_OFF_WORDS if word == "on"
-            else "세션톡 대기 모드 끔 — 대기 타이머를 풀라고 알립니다")
+    line = (WAIT_ON_LINE if word == "on"
+            else "세션톡 대기 모드 끔 — 대기 타이머를 풀라고 알립니다(다시 켜려면 %s)" % WAIT_ON_CMD)
     return {"continue": True, "user_message": (joined + "\n" + line) if joined else line}
 
 
@@ -155,12 +168,14 @@ def on_prompt(ev, key):
         S.user_prompt(ENGINE, key, prompt)
         if sess is not None and sess.active():
             # 사용자가 다른 글을 썼다 — 돌고 있는 대기 명령은 이것을 보고 멈춘다. 켜기 대기 중이던 후속 지시도 거둔다.
-            sess.update(lambda s: s.update(gw_user_seq=int(s.get("gw_user_seq") or 0) + 1), gw_wait_pending=None)
+            sess.update(lambda s: s.update(gw_user_seq=int(s.get("gw_user_seq") or 0) + 1), gw_wait_pending=None,
+                        gw_connect_note=None)
         return {"continue": True, "user_message": joined} if joined else {"continue": True}
     args = (m.group(1) or "").strip()
     words = args.split()
     if words and words[0].lower() == "wait" and len(words) <= 2 and words[1:] in ([], ["on"], ["off"]):
         return _wait_switch(key, "off" if words[1:] == ["off"] else "on", prompt)
+    is_code = len(words) == 1 and words[0].lower() not in NON_CODE_WORDS
     try:
         if words and words[0].lower() == "keepalive":
             res = keepalive_command(key, words[1:])
@@ -174,11 +189,30 @@ def on_prompt(ev, key):
     except Exception:
         res, line = {}, "세션톡 처리에 실패했습니다."
     line = S._CODE_PAT.sub("[가림]", line)
+    if is_code and res.get("ok"):
+        sess = _session(key)
+        if sess is not None and sess.active():
+            return _connected_enter_wait(sess, key, prompt, line)
     if res.get("pass"):
         # 깨어 있기 켬/끔은 모델이 타이머 도구를 써야 하므로 입력을 막지 않는다(코드 없는 명령이라 모델로 가도 안전).
         S.user_prompt(ENGINE, key, prompt)
         return {"continue": True, "user_message": line}
     return {"continue": False, "user_message": line}
+
+
+def _connected_enter_wait(sess, key, prompt, line):
+    """/sessiontalk <코드> 로 연결됐다 → 대기 모드로 바로 들어간다.
+    입력 훅은 글을 통과/차단만 할 수 있다(바꿔 쓰기·모델용 덧글 칸 없음). 막으면(continue:false) 모델 턴이 안 돌아 턴 끝 훅도
+    없고 대기 지시를 넣을 길이 없다 → 입력을 모델로 통과시키고, 그 턴 끝 훅이 «연결 상태 + 대기 지시» 를 후속 글로 넣는다
+    («세션톡 대기 모드» 켜기와 같은 길). 코드는 이 훅이 이미 써 버린 1회용이라 모델이 봐도 다시 쓸 수 없다 — 후속 글이 되풀이 말라고 알린다."""
+    S.user_prompt(ENGINE, key, prompt)
+    sess.update(gw_wait="on", gw_wait_pending="on", gw_connect_note=line)
+    sess.log("gw_connect_wait")
+    return {"continue": True, "user_message": line + "\n" + WAIT_ON_LINE}
+
+
+CONNECT_NOTE = ("[세션톡 연결 상태] %s\n앞 입력의 /sessiontalk 뒤 문자열은 세션톡 1회용 연결 코드이고, 훅이 이미 써서 연결을 마쳤습니다 — "
+                "그 코드를 다시 쓰거나 실행하거나 답에 되풀이하지 마세요.\n\n")
 
 
 # ───────────── 한 줄 연결(install.sh <코드>) ─────────────
@@ -321,8 +355,12 @@ def on_stop(ev, key):
         sess.update(gw_inject_run=gen, gw_inject_did=res.get("delivery_id"))
         return {"followup_message": res["inject"]}
     if wpend and done and loops < INJECT_CAP:
-        sess.update(gw_wait_pending=None, gw_inject_run=None, gw_inject_did=None)
-        return {"followup_message": wait_mode_text() if wpend == "on" else wait_off_text()}
+        note = st.get("gw_connect_note") if wpend == "on" else None
+        sess.update(gw_wait_pending=None, gw_inject_run=None, gw_inject_did=None, gw_connect_note=None)
+        body = wait_mode_text() if wpend == "on" else wait_off_text()
+        if isinstance(note, str) and note:
+            body = CONNECT_NOTE % S._CODE_PAT.sub("[가림]", note) + body
+        return {"followup_message": body}
     ka = _keepalive_text(sess.state() or {})
     if ka and done and loops < INJECT_CAP:
         sess.update(gw_ka_pending=None, gw_inject_run=None, gw_inject_did=None)
@@ -348,7 +386,8 @@ def _self_cmd():
 
 
 def timer_prompt():
-    return "%s — 셸에서 %s wait 를 실행하고 그 출력의 안내를 따르세요" % (WAIT_ON_WORDS, _self_cmd())
+    # 첫 줄이 «세션톡 대기 모드» 로 시작해야 입력 훅이 대기 켬(= /sessiontalk wait)으로 알아본다 — 이미 걸린 타이머와도 맞게 앞머리는 그대로 둔다
+    return "%s(/sessiontalk wait) — 셸에서 %s wait 를 실행하고 그 출력의 안내를 따르세요" % (WAIT_ON_WORDS, _self_cmd())
 
 
 def wait_mode_text():
@@ -361,12 +400,14 @@ def wait_mode_text():
             "3) 출력에 세션톡 글이 있으면 사용자의 언어로 간결하게 답을 쓰고, 출력에 적힌 reply 명령(heredoc)으로 보내세요. 그다음 2)로.\n"
             "4) «대기 시간 끝» 이 나오면 바로 2)로.\n"
             "5) 출력이 멈추라고 하면(연결 안 됨·대기 모드 끔·사용자 새 글) 그 안내대로 하세요. 그 밖에는 스스로 턴을 끝내지 말고, "
-            "대기 중에 다른 작업을 하지 마세요." % (WAIT_TIMER, timer_prompt(), cmd, int(WAIT_DEFAULT_MIN)))
+            "대기 중에 다른 작업을 하지 마세요.\n"
+            "(사용자는 %s 로 대기를 끄고 %s 로 다시 켭니다.)"
+            % (WAIT_TIMER, timer_prompt(), cmd, int(WAIT_DEFAULT_MIN), WAIT_OFF_CMD, WAIT_ON_CMD))
 
 
 def wait_off_text():
-    return ("[세션톡 대기 끝] 사용자가 세션톡 대기 모드를 껐습니다. subscribe_timer 로 걸어 둔 \"%s\" 타이머를 해제하고, "
-            "«대기 모드 끔» 한 줄만 답하세요. 다른 작업은 하지 마세요." % WAIT_TIMER)
+    return ("[세션톡 대기 끝] 사용자가 세션톡 대기 모드를 껐습니다(%s). subscribe_timer 로 걸어 둔 \"%s\" 타이머를 해제하고, "
+            "«대기 모드 끔 — 다시 켜려면 %s» 한 줄만 답하세요. 다른 작업은 하지 마세요." % (WAIT_OFF_CMD, WAIT_TIMER, WAIT_ON_CMD))
 
 
 def _note_key(key):
@@ -464,10 +505,10 @@ def _opt(args, name, default=None):
 
 
 NOT_CONNECTED = ("세션톡에 연결돼 있지 않아 기다릴 수 없습니다 — subscribe_timer 로 건 \"%s\" 타이머가 있으면 해제하고 턴을 끝내세요. "
-                 "사용자에게: 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 로 연결한 뒤 «%s» 를 입력하라고 알려 주세요."
-                 % (WAIT_TIMER, WAIT_ON_WORDS))
-WAIT_OFF_LINE = ("세션톡 대기 모드가 꺼져 있습니다(«%s») — subscribe_timer 로 건 \"%s\" 타이머를 해제하고 턴을 끝내세요."
-                 % (WAIT_OFF_WORDS, WAIT_TIMER))
+                 "사용자에게: 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 를 입력하라고 알려 주세요(연결되면 대기 모드가 저절로 켜집니다)."
+                 % WAIT_TIMER)
+WAIT_OFF_LINE = ("세션톡 대기 모드가 꺼져 있습니다(%s) — subscribe_timer 로 건 \"%s\" 타이머를 해제하고 턴을 끝내세요. "
+                 "다시 켜는 말은 %s 입니다." % (WAIT_OFF_CMD, WAIT_TIMER, WAIT_ON_CMD))
 
 
 def cmd_wait(args, sleep=time.sleep):
