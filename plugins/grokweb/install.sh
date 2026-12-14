@@ -64,6 +64,7 @@ if [ -d .git ]; then
 fi
 if [ -n "${PENDING:-}" ]; then
   echo "세션톡 설치 완료 — 연결은 이 대화가 다음으로 이어질 때 저절로 됩니다."
+  echo "연결 뒤 «세션톡 대기 모드»(반복 타이머 sessiontalk-wait) 로 들어가면 세션톡 글을 기다렸다가 답합니다. 끄기: «세션톡 대기 끝»"
 else
   echo "세션톡 설치 완료 — 이제 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 를 입력하세요."
 fi
