@@ -23,6 +23,9 @@
         ]
       }
     ],
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/st_hook.py\" subagent-stop", "timeout": 10 } ] }
+    ],
     "Stop": [
       {
         "hooks": [

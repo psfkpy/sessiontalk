@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """세션톡 Claude Code 플러그인 — 훅 진입점(얇은 어댑터).
 
-    python3 st_hook.py session-start | session-end | prompt | stop | wait      (훅 입력 JSON 은 stdin)
+    python3 st_hook.py session-start | session-end | prompt | stop | wait | kick | subagent-stop      (훅 입력 JSON 은 stdin)
 
 상태 기록·잠금·재시도·결속은 전부 같은 폴더의 stplugin.py(공통 부품 사본)가 한다. 이 파일이 맡는 것은
 «Claude Code 의 세션 식별 · 훅 입력/출력 · 수신 확인 수단» 뿐이다(규격 6A 머리말).
@@ -454,6 +454,105 @@ def keepalive_beat(argv, sleep=time.sleep):
         sleep(min(2.0, max(0.05, end - now)))
 
 
+# ───────────── 깨어 있기 에이전트가 스스로 끝나려 할 때 (SubagentStop · 0.2.2) ─────────────
+# 〔실측 2026-12-15 · 클라우드(웹) Claude Code · 플러그인 0.2.1〕 `/sessiontalk keepalive on 2` 로 띄운 haiku 배경 에이전트가
+#   beat 9번(약 14분) 뒤 STOP 없이 «보고»를 쓰고 스스로 끝났다 — 깨어 있기는 2시간 창이 남았는데 조용히 멈췄다.
+# → SubagentStop 훅이 «이 세션의 깨어 있기가 아직 켜져 있고, 끝나려는 에이전트가 바로 그 에이전트»일 때만 막고 같은 명령을 다시 시킨다.
+# 계약 근거(공식 문서 https://code.claude.com/docs/en/hooks — 2026-12-15 열람):
+#   〔확인〕 SubagentStop 입력 = 공통 필드(session_id = 부모 세션 · transcript_path = 부모 세션 기록) + stop_hook_active·agent_id·
+#           agent_type·agent_transcript_path(에이전트 자기 기록 · subagents/ 폴더)·last_assistant_message
+#   〔확인〕 출력 {"decision":"block","reason":…} = 에이전트가 멈추지 않고 reason 을 받아 계속한다(Stop 과 같은 규칙)
+#   〔확인〕 matcher 는 agent_type 에 맞춘다 · matcher 를 생략하면 agent_type 이 빈 내부 에이전트에도 돈다(그래서 여기서 걸러 낸다)
+#   〔확인〕 stop 훅 연속 이어가기 8번 상한은 도구 호출마다 초기화 — beat 는 Bash 호출이라 정상 반복에선 상한에 닿지 않는다
+#   〔추정〕 웹(클라우드) Claude Code 에서도 배경(run_in_background) 에이전트에 SubagentStop 이 같은 입력으로 온다 → 실측 필요
+SUBAGENT_HEAD_B = 64 * 1024        # 에이전트 기록 앞부분(처음 지시 — beat 명령 원문이 있다)
+SUBAGENT_TAIL_B = 256 * 1024       # 뒷부분(최근 beat 호출·결과). 둘 다 읽는 상한 — 기록이 커져도 훅은 빠르다
+SUBAGENT_BLOCK_MAX = 3             # 새 beat 없이 연달아 끝나려 하면 이 횟수까지만 막고 그 뒤엔 놓아 준다(무한 막기 방지)
+
+
+def _read_head_tail(path):
+    """(앞, 뒤) 텍스트 — 각각 상한 바이트만. 파일이 작으면 뒤 = 전체."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(0)
+        head = f.read(min(size, SUBAGENT_HEAD_B))
+        f.seek(max(0, size - SUBAGENT_TAIL_B))
+        tail = f.read(SUBAGENT_TAIL_B)
+    return head.decode("utf-8", "replace"), tail.decode("utf-8", "replace")
+
+
+def _last_beat_word(tail):
+    """에이전트 기록 뒷부분에서 마지막 도구 결과 중 CONTINUE/STOP 으로 시작하는 것의 첫 낱말(없으면 None).
+    지시문·훅 reason 에도 'STOP' 글자가 있으므로 tool_result 본문만 본다(부분 문자열 금지)."""
+    last = None
+    for ln in tail.splitlines():
+        if '"tool_result"' not in ln:
+            continue
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue                                   # 잘린 첫 줄 등
+        content = ((rec.get("message") or {}).get("content")) if isinstance(rec, dict) else None
+        if not isinstance(content, list):
+            continue
+        for c in content:
+            if not isinstance(c, dict) or c.get("type") != "tool_result":
+                continue
+            body = c.get("content")
+            if isinstance(body, list):
+                body = "".join(x.get("text", "") for x in body if isinstance(x, dict))
+            if isinstance(body, str):
+                w = body.lstrip().split(" ", 1)[0].split("\n", 1)[0]
+                if w in ("CONTINUE", "STOP"):
+                    last = w
+    return last
+
+
+def mode_subagent_stop(ev):
+    """우리 깨어 있기 에이전트가 깨어 있기 창 안에서 끝나려 하면 막고 beat 명령을 다시 시킨다. 그 밖엔 전부 통과(출력 없음)."""
+    sid = _sid(ev)
+    if not sid:
+        return 0
+    sess = S.Session(ENGINE, sid)
+    if not sess.active():
+        return 0
+    st = sess.state() or {}
+    ka = st.get("keepalive_id")
+    until = float(st.get("keepalive_until") or 0)
+    now = time.time()
+    if not (isinstance(ka, str) and re.fullmatch(r"[0-9a-f]{8}", ka)) or now >= until:
+        return 0                                       # 꺼짐·만료 → 놓아 준다
+    path = ev.get("agent_transcript_path")
+    if not isinstance(path, str) or not path:
+        return 0
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        return 0
+    head, tail = _read_head_tail(path)
+    needle = "keepalive-beat %s %s" % (sid, ka)        # 이 세션·지금 id 의 명령 — 옛 id 의 에이전트는 남이다
+    if needle not in head and needle not in tail:
+        return 0
+    if _last_beat_word(tail) == "STOP":
+        return 0
+    # 새 beat 없이 거듭 끝나려 하면 SUBAGENT_BLOCK_MAX 번까지만 막는다. beat 가 돌면 keepalive_beat_at 이 바뀐다.
+    agent = str(ev.get("agent_id") or "")[:64]
+    beat_at = float(st.get("keepalive_beat_at") or 0)
+    prev = st.get("ka_subagent_block") if isinstance(st.get("ka_subagent_block"), dict) else {}
+    same = prev.get("agent") == agent and float(prev.get("beat_at") or 0) == beat_at
+    n = int(prev.get("n") or 0) + 1 if same else 1
+    if n > SUBAGENT_BLOCK_MAX:
+        sess.log("ka_subagent_release", n=n, stop_hook_active=bool(ev.get("stop_hook_active")))
+        return 0
+    if sess.update(ka_subagent_block={"agent": agent, "beat_at": beat_at, "n": n}) is None:
+        return 0                                       # 계수를 못 적으면 막지 않는다(무한 막기보다 멈춤이 낫다)
+    cmd = 'python3 "%s" keepalive-beat %s %s' % (os.path.join(HERE, "st_hook.py"), sid, ka)
+    _out({"decision": "block",
+          "reason": ("세션톡 깨어 있기가 아직 켜져 있습니다(%s까지). 같은 명령을 다시 실행하세요: %s "
+                     "— 출력이 STOP 으로 시작할 때만 끝내세요. 보고·요약은 쓰지 마세요." % (_hm(until), cmd))})
+    return 0
+
+
 def mode_wait(ev):
     sid = _sid(ev)
     if not sid:
@@ -486,7 +585,7 @@ def mode_session_end(ev):
 
 
 MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait, "kick": mode_kick,
-         "session-start": mode_session_start, "session-end": mode_session_end}
+         "session-start": mode_session_start, "session-end": mode_session_end, "subagent-stop": mode_subagent_stop}
 
 
 def main(argv):
