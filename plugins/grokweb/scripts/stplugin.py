@@ -240,7 +240,7 @@ class FileLock:
         if isinstance(moved, dict) and moved.get("nonce") != judged.get("nonce"):
             try:    # 그 사이 다른 프로세스가 새로 잡은 잠금을 잘못 옮겼다 → 되돌린다
                 if not os.path.exists(self.path):
-                    os.rename(grave, self.path)
+                    fs_retry(os.rename, grave, self.path, tries=8)
                     return
             except OSError:
                 pass
@@ -281,7 +281,8 @@ class FileLock:
         meta = read_json(self.path, {})
         if isinstance(meta, dict) and meta.get("nonce") == self.nonce:
             try:
-                os.unlink(self.path)
+                # (0.6.6) Windows 는 남이 이 잠금 파일을 읽는 순간(info)의 unlink 도 막는다 — 못 지우면 잠금이 stale_s 동안 남는다
+                fs_retry(os.unlink, self.path, tries=20)
             except OSError:
                 pass
 

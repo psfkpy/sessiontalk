@@ -11,7 +11,7 @@
       "name": "sessiontalk",
       "source": "./plugins/claude-code",
       "description": "이 Claude Code 세션을 세션톡에 연결한다 — 세션톡의 글을 세션에, 세션의 답을 세션톡에 전달",
-      "version": "0.6.5",
+      "version": "0.6.6",
       "keywords": [
         "sessiontalk",
         "chat",
