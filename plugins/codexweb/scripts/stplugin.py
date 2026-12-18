@@ -1328,7 +1328,10 @@ def input_matches(field, injected_text, prefixes=("",)):
     (엔진이 입력을 고정 틀로 감싸 기록하는 경우 · 예: Claude Code asyncRewake 깨움 기록 — 어댑터가 명시)."""
     if not isinstance(field, str) or not isinstance(injected_text, str):
         return False
-    want = injected_text.strip(INPUT_WS)
+    # (0.6.7) 줄바꿈 표기(CRLF·LF)는 같은 것으로 본다 — 엔진·OS 가 입력을 기록하며 \n 을 \r\n 으로 바꾸는 경우가 있다
+    #   (Windows 에서 stderr 로 넣은 깨움 글 실측). 글자 내용의 정확 일치 규칙은 그대로다.
+    field = field.replace("\r\n", "\n")
+    want = injected_text.replace("\r\n", "\n").strip(INPUT_WS)
     if not want:
         return False
     for p in prefixes or ("",):

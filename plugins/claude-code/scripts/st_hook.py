@@ -31,9 +31,14 @@ import time
 # (0.6.3) 입출력을 UTF-8 로 고정한다 — Windows 파이썬은 파이프 입출력을 시스템 코드페이지(한국어 Windows = cp949)로 쓰므로,
 #   훅이 내보낸 한글 안내가 Claude Code(UTF-8 로 읽음)에서 전부 깨져 보였다(2026-12-19 노트북 DESKTOP-I5L7ESQ 연결 직후 실측).
 #   run.sh 도 PYTHONUTF8=1 을 주지만, run.sh 를 거치지 않고 불린 경우에도 같게 하려고 여기서 한 번 더 고정한다.
-for _st in (sys.stdin, sys.stdout, sys.stderr):
+# (0.6.7) 내보내는 줄바꿈도 «\n» 그대로 — Windows 텍스트 모드는 \n 을 \r\n 으로 바꿔 내보내, 쉬는 세션을 깨울 때 stderr 로 넣은 글이
+#   대화 기록에 CRLF 로 남았고 «넣은 글과 정확히 같은 입력» 확인이 한 글자 차이로 실패해 답이 올라가지 않았다(같은 노트북 실측 · 10분마다 재제공 반복).
+for _st, _nl in ((sys.stdin, None), (sys.stdout, "\n"), (sys.stderr, "\n")):
     try:
-        _st.reconfigure(encoding="utf-8", errors="replace")
+        if _nl is None:
+            _st.reconfigure(encoding="utf-8", errors="replace")
+        else:
+            _st.reconfigure(encoding="utf-8", errors="replace", newline=_nl)
     except Exception:
         pass
 
