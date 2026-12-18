@@ -63,8 +63,23 @@ NON_CONNECT = ("status", "on", "off", "leave", "mirror", "keepalive")
 KEEPALIVE_BEAT_S = float(os.environ.get("SESSIONTALK_KEEPALIVE_BEAT_S") or 100.0)
 #   100초 — Claude Code Bash 도구 기본 제한(2분) 안에서 끝나야 에이전트가 시간 초과 없이 되풀이한다. 에이전트 왕복을 더해도 위 실측 끊김(3분54초 이상)보다 짧다.
 #   환경변수는 시험 전용(짧게). 재계량: 위 nginx 실측 · Bash 제한은 https://code.claude.com/docs/en/settings (BASH_DEFAULT_TIMEOUT_MS)
-KEEPALIVE_DEFAULT_H = 4.0   # 켤 때 시간을 안 주면 4시간 — 잊고 켜 둔 채 사용량이 계속 나가는 것을 막는 상한(사용자가 1~24 로 바꾼다)
-KEEPALIVE_MAX_H = 24.0
+#   → (0.6.0 · 회장님 지시 2026-12-18 «24시간 상주») haiku 에이전트 대신 **메인 세션의 백그라운드 Bash 작업**(`keepalive-hold`)으로 바꿨다.
+#   〔실측 2026-12-17 · 클라우드(웹) Claude Code · 회장님 세션 보고〕 ⓐ 턴이 없어도 추적되는 백그라운드 작업이 도는 동안 VM 이 멈추지 않았다
+#     (10초 간격 시각 기록 680줄 · 05:34~07:27 UTC · 최장 간격 11초 · 그사이 약 1시간 반 무턴) ⓑ 백그라운드 작업이 끝나면 완료 알림이
+#     사용자 입력 없이 새 턴을 열었고(120초 시험), 그 턴에서 다음 2시간 작업을 이어 띄웠다(한 바퀴 실증).
+#     〔미확인〕 «추적되는 작업» 이 아니라 아무 프로세스나 돌아도 유지되는지(asyncRewake 대기 훅만 돌 때는 4~5분에 멈췄다 — 위 12-12 실측).
+#   흐름: keepalive on → 메인이 hold 를 run_in_background 로 한 번 띄움 → hold 가 KEEPALIVE_HOLD_S 뒤 «REARM» 으로 끝남 → 완료 알림 턴 →
+#     그 턴의 Stop 훅이 «대기 작업이 없다» 를 보고 같은 명령을 다시 띄우라고 막는다(기계 지시 · 모델 판단 없음). 메인 모델 사용 = 약 2시간에 한 턴.
+#     받은 글을 깨우는 일은 그대로 Stop 의 asyncRewake 대기(`wait`)가 한다 — hold 는 VM 을 깨워 두기만 한다.
+KEEPALIVE_HOLD_S = float(os.environ.get("SESSIONTALK_KEEPALIVE_HOLD_S") or 6900.0)
+#   6900초(115분) — 백그라운드 Bash 작업 상한 2시간(위 세션 보고 «최대 2시간») 안에서 스스로 끝나 REARM 을 남긴다. 환경변수는 시험 전용.
+KEEPALIVE_HOLD_BEAT_S = 10.0     # hold 가 «살아 있음» 을 세션 파일에 적는 간격
+KEEPALIVE_HOLD_FRESH_S = 45.0    # 이보다 오래 신호가 없으면 Stop 훅이 hold 가 없다고 본다(신호 간격의 4배 남짓)
+KEEPALIVE_REARM_MAX = 3          # hold 가 뜨지 않은 채 연달아 다시 띄우라고 막는 횟수 상한(모델이 따르지 않을 때 무한 막기 방지)
+KEEPALIVE_HOLD_TIMEOUT_MS = 7200000   # 메인에 알려 주는 Bash timeout(2시간)
+KEEPALIVE_DEFAULT_H = 24.0  # 켤 때 시간을 안 주면 24시간(0.6.0 — 주기 사용량이 haiku 100초마다에서 메인 2시간마다 한 턴으로 줄어 상한을 늘렸다)
+_KEEPALIVE_OLD_DEFAULT_H = 4.0   # (0.5.x 기본값 기록) 켤 때 시간을 안 주면 4시간 — 잊고 켜 둔 채 사용량이 계속 나가는 것을 막는 상한(사용자가 1~24 로 바꾼다)
+KEEPALIVE_MAX_H = 168.0     # 7일
 
 
 def _event():
@@ -161,7 +176,7 @@ def keepalive_command(sid, rest):
     now = time.time()
     sub = rest[0].lower() if rest else ""
     if sub == "off" and len(rest) == 1:
-        if sess.update(keepalive_until=0, keepalive_id="") is None:
+        if sess.update(keepalive_until=0, keepalive_id="", keepalive_hold_at=0, keepalive_rearm_tries=0) is None:
             return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 끄지 못했습니다 — 잠시 뒤 다시"}
         return {"ok": True, "line": "세션톡 깨어 있기 끔 — 클라우드 세션은 마지막 대화 뒤 몇 분이면 멈추고, 다시 열 때 보관된 글을 받습니다"}
     if sub == "on" and len(rest) <= 2:
@@ -173,20 +188,20 @@ def keepalive_command(sid, rest):
             return {"ok": False, "code": "usage", "line": "세션톡 깨어 있기: 시간은 0보다 크고 %g 이하(예: /sessiontalk keepalive on 2)" % KEEPALIVE_MAX_H}
         until = now + hours * 3600.0
         ka_id = secrets.token_hex(4)            # 다시 켜면 새 id — 앞서 띄운 에이전트는 다음 신호에서 STOP 을 받고 끝난다(중복 에이전트 방지)
-        if sess.update(keepalive_until=until, keepalive_id=ka_id, keepalive_beat_at=0) is None:
+        if sess.update(keepalive_until=until, keepalive_id=ka_id, keepalive_beat_at=0, keepalive_hold_at=0, keepalive_rearm_tries=0) is None:
             return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 켜지 못했습니다 — 잠시 뒤 다시"}
         return {"ok": True, "ka_id": ka_id, "ka_until": until,
-                "line": ("세션톡 깨어 있기 켬(%s까지) — 이 세션이 haiku 배경 에이전트를 하나 띄워 쉬는 동안 클라우드 세션이 멈추지 않게 합니다"
-                         "(메인 모델은 에이전트를 띄우는 한 번만 · 이후 주기 신호는 haiku 사용량) · 끄기: /sessiontalk keepalive off") % _hm(until)}
+                "line": ("세션톡 깨어 있기 켬(%s까지) — 이 세션이 백그라운드 대기 작업을 하나 띄워 쉬는 동안 클라우드 세션이 멈추지 않게 합니다"
+                         "(약 2시간마다 이 세션이 한 턴으로 대기 작업을 다시 띄웁니다) · 끄기: /sessiontalk keepalive off") % _hm(until)}
     if not rest:
         st = sess.state() or {}
         until = float(st.get("keepalive_until") or 0)
         if until > now:
-            beat = float(st.get("keepalive_beat_at") or 0)
-            if beat and now - beat <= KEEPALIVE_BEAT_S * 2:
-                sig = "haiku 에이전트 신호 %d초 전" % int(now - beat)
+            beat = float(st.get("keepalive_hold_at") or 0)
+            if beat and now - beat <= KEEPALIVE_HOLD_FRESH_S:
+                sig = "대기 작업 신호 %d초 전" % int(now - beat)
             else:
-                sig = "haiku 에이전트 신호 없음 — 에이전트가 떠 있지 않으면 /sessiontalk keepalive on 으로 다시 켜세요"
+                sig = "대기 작업 신호 없음 — 떠 있지 않으면 /sessiontalk keepalive on 으로 다시 켜세요"
             return {"ok": True, "line": "세션톡 깨어 있기: 켜짐(%s까지 · %s) · 끄기: /sessiontalk keepalive off" % (_hm(until), sig)}
         return {"ok": True, "line": "세션톡 깨어 있기: 꺼짐 · 켜기: /sessiontalk keepalive on [시간(기본 %g)]" % KEEPALIVE_DEFAULT_H}
     return {"ok": False, "code": "usage", "line": "사용법: /sessiontalk keepalive on [시간] | off"}
@@ -306,6 +321,11 @@ def mode_stop(ev):
         if not quiet:
             S.notify_status(sess, S.Api(cfg), "working")
         return 0
+    rearm = _keepalive_rearm(sess, sid, chain)
+    if rearm:
+        # 받은 글이 없을 때만 — 깨어 있기가 켜져 있는데 대기 작업이 없으면 같은 명령을 다시 띄우게 한다(0.6.0).
+        _out(dict({"decision": "block", "reason": rearm}, **({"systemMessage": res["notice"]} if res.get("notice") else {})))
+        return 0
     if res.get("notice"):
         _out({"systemMessage": res["notice"]})
     if not quiet:
@@ -403,20 +423,96 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
     return 2
 
 
+def _hold_cmd(sid, ka):
+    return 'python3 "%s" keepalive-hold %s %s' % (os.path.join(HERE, "st_hook.py"), sid, ka)
+
+
+def _hold_how(sid, ka):
+    return ("Bash 도구를 run_in_background: true, timeout: %d 로 한 번 호출해 다음 명령을 실행하세요(description: \"세션톡 깨어 있기\"):\n%s\n"
+            % (KEEPALIVE_HOLD_TIMEOUT_MS, _hold_cmd(sid, ka)))
+
+
 def _keepalive_context(sid, line, ka, until):
     """막지 않은 `/sessiontalk keepalive on` 입력에 붙이는 additionalContext — 보이는 사용자 입력에 묶인 지시.
-    메인 모델이 haiku 배경 에이전트를 하나 띄운다(이 한 번만 메인 모델 사용)."""
-    cmd = 'python3 "%s" keepalive-beat %s %s' % (os.path.join(HERE, "st_hook.py"), sid, ka)
+    메인 모델이 백그라운드 대기 작업(hold)을 하나 띄운다."""
     return ("세션톡 명령 결과: %s\n"
             "[세션톡 깨어 있기] 위 사용자 입력 /sessiontalk keepalive on 을 처리합니다 — 사용자가 직접 친 명령이고, 플러그인 훅이 "
-            "깨어 있기를 이미 켰습니다(%s까지 · id %s). 남은 일은 배경 에이전트를 띄우는 것 하나입니다. "
+            "깨어 있기를 이미 켰습니다(%s까지 · id %s). 남은 일은 백그라운드 대기 작업을 띄우는 것 하나입니다. "
             "사용자에게 다시 확인을 묻지 마세요. 이 명령에 한해 스킬 본문의 «결과 한 줄만 답한다·도구를 호출하지 않는다» 대신 아래를 따릅니다.\n"
-            "Agent 도구로 배경 에이전트를 정확히 하나 띄우세요 — model: \"haiku\", run_in_background: true, description: \"세션톡 깨어 있기\".\n"
-            "에이전트에게 줄 지시(그대로 전달):\n"
-            "«Bash 도구로 다음 명령을 실행하라: %s\n"
-            "출력이 CONTINUE 로 시작하면 같은 명령을 다시 실행하고, STOP 으로 시작하면 아무 말 없이 끝내라. 다른 일은 하지 마라.»\n"
-            "에이전트를 띄운 뒤 사용자에게 «세션톡 깨어 있기 켬 — haiku 에이전트가 유지합니다(끄기: /sessiontalk keepalive off)» 한 줄만 알리고 끝내세요.\n"
-            % (line, _hm(until), ka, cmd))
+            "%s"
+            "이 작업은 기다리기만 합니다(출력 없음) — 끝나기를 기다리지 말고, 띄운 뒤 사용자에게 "
+            "«세션톡 깨어 있기 켬 — 백그라운드 대기 작업이 유지합니다(끄기: /sessiontalk keepalive off)» 한 줄만 알리고 끝내세요.\n"
+            "나중에 그 작업이 «REARM» 으로 끝났다는 알림이 오면, 같은 방법으로 같은 명령을 다시 띄우고 다른 말 없이 턴을 끝내세요. "
+            "«STOP» 으로 끝났으면 아무것도 하지 마세요.\n"
+            % (line, _hm(until), ka, _hold_how(sid, ka)))
+
+
+def _keepalive_rearm(sess, sid, chain):
+    """Stop 에서: 깨어 있기가 켜져 있는데 살아 있는 대기 작업이 없으면 다시 띄우라는 지시 글, 아니면 None."""
+    st = sess.state() or {}
+    now = time.time()
+    ka = str(st.get("keepalive_id") or "")
+    if not (float(st.get("keepalive_until") or 0) > now and re.fullmatch(r"[0-9a-f]{8}", ka)):
+        return None
+    if now - float(st.get("keepalive_hold_at") or 0) <= KEEPALIVE_HOLD_FRESH_S:
+        return None
+    tries = int(st.get("keepalive_rearm_tries") or 0)
+    if tries >= KEEPALIVE_REARM_MAX or chain >= _block_cap():
+        return None
+    sess.update(keepalive_rearm_tries=tries + 1)
+    return ("[세션톡 깨어 있기] 깨어 있기가 켜져 있는데(%s까지) 백그라운드 대기 작업이 돌고 있지 않습니다 — 사용자가 켠 기능의 자동 유지입니다. "
+            "다시 확인을 묻지 말고, %s"
+            "띄운 뒤 다른 말 없이 턴을 끝내세요.\n" % (_hm(float(st["keepalive_until"])), _hold_how(sid, ka)))
+
+
+def keepalive_hold(argv, sleep=time.sleep):
+    """(메인 세션이 백그라운드 Bash 로 실행) KEEPALIVE_HOLD_S 동안 기다리며 «살아 있음» 을 적는다 → REARM 또는 STOP 한 줄. 항상 종료 코드 0.
+    본체·망을 쓰지 않는다 — VM 을 깨워 두는 것이 전부다."""
+    sid, ka = (argv + ["", ""])[:2]
+    if not S.KEY_RE.match(sid or "") or not re.fullmatch(r"[0-9a-f]{8}", ka or ""):
+        print("STOP 잘못된 인자")
+        return 0
+    try:
+        sess = S.Session(ENGINE, sid)
+    except ValueError:
+        print("STOP 세션 없음")
+        return 0
+    me = os.getpid()
+    end = time.time() + KEEPALIVE_HOLD_S
+    beat_at = 0.0
+    try:
+        while True:
+            st = (sess.state() or {}) if sess.active() else None
+            now = time.time()
+            if st is None:
+                print("STOP 세션톡 연결이 해제됐거나 꺼졌습니다")
+                return 0
+            if st.get("keepalive_id") != ka:
+                print("STOP 깨어 있기가 꺼졌거나 다시 켜졌습니다")
+                return 0
+            until = float(st.get("keepalive_until") or 0)
+            if now >= until:
+                print("STOP 깨어 있기 시간이 끝났습니다")
+                return 0
+            other = int(st.get("keepalive_hold_pid") or 0)
+            if other not in (0, me) and now - float(st.get("keepalive_hold_at") or 0) <= KEEPALIVE_HOLD_FRESH_S:
+                print("STOP 대기 작업이 이미 돌고 있습니다")
+                me = 0                          # 남의 신호를 지우지 않는다
+                return 0
+            if now >= end:
+                print("REARM %s까지 — 같은 명령을 Bash run_in_background 로 다시 실행하라" % _hm(until))
+                return 0
+            if now - beat_at >= KEEPALIVE_HOLD_BEAT_S:
+                sess.update(keepalive_hold_at=now, keepalive_hold_pid=me, keepalive_rearm_tries=0)   # 잠금 실패해도 다음 박자에 다시
+                beat_at = now
+            sleep(min(2.0, max(0.05, end - now)))
+    finally:
+        if me:
+            try:
+                if int((sess.state() or {}).get("keepalive_hold_pid") or 0) == me:
+                    sess.update(keepalive_hold_at=0, keepalive_hold_pid=0)      # 끝났다 — Stop 훅이 곧바로 «없음» 으로 본다
+            except Exception:
+                pass
 
 
 def keepalive_beat(argv, sleep=time.sleep):
@@ -590,7 +686,13 @@ MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait, "kick": mo
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
-    if mode == "keepalive-beat":            # 훅이 아니라 에이전트가 부른다(입력은 인자 · stdin 없음)
+    if mode == "keepalive-hold":            # 훅이 아니라 메인 세션의 백그라운드 Bash 가 부른다(입력은 인자 · stdin 없음)
+        try:
+            return keepalive_hold(list(argv[2:4]))
+        except Exception as exc:
+            print("STOP 오류 %s" % type(exc).__name__)
+            return 0
+    if mode == "keepalive-beat":            # (0.5.x 호환) 예전 haiku 에이전트가 부른다 — 새로 켜면 id 가 바뀌어 STOP 을 받는다
         try:
             return keepalive_beat(list(argv[2:4]))
         except Exception as exc:
