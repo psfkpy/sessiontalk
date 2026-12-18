@@ -161,7 +161,8 @@ def _no_code(line, args):
 
 
 def _hm(ts):
-    return time.strftime("%H:%M UTC", time.gmtime(ts))
+    # (0.6.1) 24시간 넘게 켤 수 있어 시각만으로는 «지금» 처럼 읽혔다(클라우드 세션 보고 2026-12-18) → 날짜와 한국 시각을 함께.
+    return time.strftime("%m-%d %H:%M KST", time.gmtime(ts + 9 * 3600)) + time.strftime(" · %H:%M UTC", time.gmtime(ts))
 
 
 def keepalive_command(sid, rest):
@@ -198,7 +199,7 @@ def keepalive_command(sid, rest):
         until = float(st.get("keepalive_until") or 0)
         if until > now:
             beat = float(st.get("keepalive_hold_at") or 0)
-            if beat and now - beat <= KEEPALIVE_HOLD_FRESH_S:
+            if beat and now - beat <= KEEPALIVE_HOLD_FRESH_S and _hold_alive(st.get("keepalive_hold_pid")):
                 sig = "대기 작업 신호 %d초 전" % int(now - beat)
             else:
                 sig = "대기 작업 신호 없음 — 떠 있지 않으면 /sessiontalk keepalive on 으로 다시 켜세요"
@@ -447,6 +448,25 @@ def _keepalive_context(sid, line, ka, until):
             % (line, _hm(until), ka, _hold_how(sid, ka)))
 
 
+def _hold_alive(pid):
+    """그 pid 가 지금 keepalive-hold 로 살아 있나. (0.6.1 · 클라우드 실측 2026-12-18 user·007d6dfb) 대기 작업을 강제로 끄면(종료 코드 143)
+    끝맺음 코드가 돌지 않아 신호가 최대 KEEPALIVE_HOLD_FRESH_S 동안 «살아 있음» 으로 남았고, 바로 뒤의 Stop 이 다시 띄우라는 지시를
+    건너뛰어 세션이 약 5분 뒤 멈췄다 → 신호가 새것이어도 프로세스를 직접 본다. /proc 을 못 읽는 환경이면 신호만 믿는다(종전 동작)."""
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            return b"keepalive-hold" in f.read()
+    except FileNotFoundError:
+        return not os.path.isdir("/proc/self")       # /proc 이 있는데 그 pid 가 없다 = 죽었다 · /proc 자체가 없으면 모른다 → 신호를 믿는다
+    except OSError:
+        return True
+
+
 def _keepalive_rearm(sess, sid, chain):
     """Stop 에서: 깨어 있기가 켜져 있는데 살아 있는 대기 작업이 없으면 다시 띄우라는 지시 글, 아니면 None."""
     st = sess.state() or {}
@@ -454,7 +474,7 @@ def _keepalive_rearm(sess, sid, chain):
     ka = str(st.get("keepalive_id") or "")
     if not (float(st.get("keepalive_until") or 0) > now and re.fullmatch(r"[0-9a-f]{8}", ka)):
         return None
-    if now - float(st.get("keepalive_hold_at") or 0) <= KEEPALIVE_HOLD_FRESH_S:
+    if now - float(st.get("keepalive_hold_at") or 0) <= KEEPALIVE_HOLD_FRESH_S and _hold_alive(st.get("keepalive_hold_pid")):
         return None
     tries = int(st.get("keepalive_rearm_tries") or 0)
     if tries >= KEEPALIVE_REARM_MAX or chain >= _block_cap():
