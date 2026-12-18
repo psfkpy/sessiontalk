@@ -28,6 +28,15 @@ import secrets
 import sys
 import time
 
+# (0.6.3) 입출력을 UTF-8 로 고정한다 — Windows 파이썬은 파이프 입출력을 시스템 코드페이지(한국어 Windows = cp949)로 쓰므로,
+#   훅이 내보낸 한글 안내가 Claude Code(UTF-8 로 읽음)에서 전부 깨져 보였다(2026-12-19 노트북 DESKTOP-I5L7ESQ 연결 직후 실측).
+#   run.sh 도 PYTHONUTF8=1 을 주지만, run.sh 를 거치지 않고 불린 경우에도 같게 하려고 여기서 한 번 더 고정한다.
+for _st in (sys.stdin, sys.stdout, sys.stderr):
+    try:
+        _st.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import stplugin as S  # noqa: E402  (같은 폴더의 사본 — 플러그인 폴더 밖을 참조하지 않는다)

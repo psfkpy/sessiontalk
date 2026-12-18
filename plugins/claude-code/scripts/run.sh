@@ -22,6 +22,8 @@ find_py() {
   IFS=$oifs
   return 1
 }
+# (0.6.3) 파이썬 입출력·파일 기본 인코딩을 UTF-8 로 — Windows 기본(cp949)이면 한글 안내가 깨진다. 사용자가 이미 정해 둔 값은 건드리지 않는다.
+: "${PYTHONUTF8:=1}"; : "${PYTHONIOENCODING:=utf-8}"; export PYTHONUTF8 PYTHONIOENCODING
 p=$(find_py)
 if [ -n "$p" ]; then exec "$p" "$@"; fi
 if command -v py >/dev/null 2>&1; then exec py -3 "$@"; fi
