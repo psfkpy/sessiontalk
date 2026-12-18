@@ -699,7 +699,8 @@ def mode_wait(ev):
 def mode_session_start(ev):
     sid = _sid(ev)
     if sid:
-        S.session_started(ENGINE, sid, ev.get("transcript_path") if isinstance(ev.get("transcript_path"), str) else None)
+        S.session_started(ENGINE, sid, ev.get("transcript_path") if isinstance(ev.get("transcript_path"), str) else None,
+                          supersede_waiter=True)   # (0.6.4) 이전 창의 대기를 물러나게 한다 — stplugin.session_started 설명
     return 0
 
 

@@ -2057,8 +2057,12 @@ def _unlink_all(paths):
             pass
 
 
-def session_started(engine, key, transcript_path=None, now=None):
-    """세션 시작·재개 훅. 로컬 표시만 고친다(망 호출 없음). 반환: 이 세션이 중계 중인가(잠금 실패면 False)."""
+def session_started(engine, key, transcript_path=None, now=None, supersede_waiter=False):
+    """세션 시작·재개 훅. 로컬 표시만 고친다(망 호출 없음). 반환: 이 세션이 중계 중인가(잠금 실패면 False).
+    supersede_waiter=True 면 이전에 뜬 대기 프로세스를 물러나게 한다(waiter_gen 을 새로 적고 waiter.lock 을 비운다).
+    왜: 창(엔진 프로세스)이 죽어도 대기 프로세스가 따라 죽지 않는 환경이 있다 — Windows 는 부모가 죽어도 자식이 남고 부모 pid 도 그대로라
+    «창이 닫혔다» 를 알 수 없다(2026-12-19 노트북 실측: 앱 재시작 뒤 이전 대기가 잠금을 쥔 채 남아 새 대기가 «locked» 로 못 뜨고,
+    남은 대기가 깨워도 받을 창이 없어 글이 걸렸다). 세션 시작 훅을 부른 창이 이 세션의 유일한 주인이므로 그 전의 대기는 전부 낡은 것이다."""
     now = time.time() if now is None else now
     sess = Session(engine, key)
     if not sess.active():
@@ -2073,9 +2077,23 @@ def session_started(engine, key, transcript_path=None, now=None):
         st["block_streak"] = 0
         if transcript_path:
             st["transcript_path"] = transcript_path
+    if supersede_waiter:
+        gen = uuid.uuid4().hex[:12]
+        inner = work
+
+        def work(st):                   # noqa: F811
+            inner(st)
+            st["waiter_gen"] = gen
     if sess.update(work) is None:
         return False
     _unlink_all(drained)
+    if supersede_waiter:
+        # 낡은 대기가 쥔 잠금을 비운다 — 그 대기는 다음 바퀴에서 waiter_gen 이 바뀐 것을 보고 스스로 끝난다(release 는 nonce 가 달라 남의 잠금을 지우지 않는다).
+        try:
+            os.unlink(os.path.join(sess.dir, "waiter.lock"))
+            sess.log("waiter_superseded")
+        except OSError:
+            pass
     return True
 
 
@@ -2225,7 +2243,7 @@ def waiter_run(engine, key, should_stop=None, sleep=time.sleep):
     (대기 중 모델 비용 0 · 조회가 곧 «연결됨» 생존 신호), 세션이 쉬고 있고 넣을 글이 있으면 한 건을 offer 해 돌려준다.
     세션이 일하는 중이거나 끝나지 않은 글이 있으면 조회하지 않고(수용량 0) 상태 알림으로만 생존을 알린다.
     should_stop() 이 참이면(예: 엔진 프로세스가 사라짐) 끝난다.
-    반환 {"reason": "offer", "text", "delivery_id"} 또는 {"reason": "inactive|locked|off|ended|stopped|lifetime"}."""
+    반환 {"reason": "offer", "text", "delivery_id"} 또는 {"reason": "inactive|locked|off|ended|superseded|stopped|lifetime"}."""
     sess = Session(engine, key)
     if not sess.active():
         return {"reason": "inactive"}
@@ -2237,7 +2255,8 @@ def waiter_run(engine, key, should_stop=None, sleep=time.sleep):
         return {"reason": "locked"}
     api = Api(cfg)
     started = time.time()
-    tag0 = (sess.state() or {}).get("tag")
+    st0 = sess.state() or {}
+    tag0, gen0 = st0.get("tag"), st0.get("waiter_gen")
     backoff = 0.0
     last_beat = 0.0
     sess.log("waiter_start")
@@ -2250,6 +2269,8 @@ def waiter_run(engine, key, should_stop=None, sleep=time.sleep):
                 return {"reason": "off"}
             if st.get("ended"):
                 return {"reason": "ended"}
+            if st.get("waiter_gen") != gen0:
+                return {"reason": "superseded"}     # 이 대기가 뜬 뒤 세션이 새로 시작됐다(창이 바뀜) → 새 창의 대기에 자리를 내준다
             if should_stop is not None and should_stop():
                 return {"reason": "stopped"}
             if now - started > float(cfg.get("waiter_max_s", 600000)):
