@@ -100,6 +100,21 @@ def ensure_dir(path):
     return path
 
 
+def fs_retry(fn, *args, tries=40, gap=0.025):
+    """파일 교체·이름 바꾸기·열기를 PermissionError 에 한해 짧게 되풀이한다(40회 × 25ms ≈ 1초).
+    왜(0.6.5 · 2026-12-19 Windows 11 노트북 실측): Windows 는 다른 프로세스가 대상 파일을 열어 읽는 순간의 os.replace/os.rename 을
+    «액세스 거부»(PermissionError 13)로 막는다 — 같은 Stop 에서 훅 둘(stop·wait)이 같은 state.json 을 읽고 바꾸므로 턴 종료 처리가
+    예외로 통째로 빠져 답이 올라가지 않았다(3초 시험: 읽는 프로세스 1개 옆에서 쓰기 852회 중 625회 실패 → 이 재시도로 0회).
+    POSIX 에서는 생기지 않는 오류라 한 번에 지나간다. 끝까지 안 되면 마지막 오류를 그대로 올린다."""
+    for i in range(max(1, int(tries))):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if i + 1 >= max(1, int(tries)):
+                raise
+            time.sleep(gap)
+
+
 def atomic_write(path, data, mode=0o600):
     """임시 파일 → fsync → rename (6A P-2). 폴더 0700·파일 0600."""
     ensure_dir(os.path.dirname(path))
@@ -119,7 +134,7 @@ def atomic_write(path, data, mode=0o600):
             os.chmod(tmp, mode)
         except OSError:
             pass
-        os.replace(tmp, path)
+        fs_retry(os.replace, tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -129,9 +144,11 @@ def atomic_write(path, data, mode=0o600):
 
 
 def read_json(path, default=None):
-    try:
+    def load():
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
+    try:
+        return fs_retry(load, tries=20)     # 교체되는 순간의 열기 실패(Windows)를 «파일 없음» 으로 읽지 않게
     except (OSError, ValueError):
         return default
 
@@ -216,7 +233,7 @@ class FileLock:
         # 낡은 잠금을 고유 이름으로 옮긴 뒤, 옮긴 것이 «방금 낡았다고 본 그 잠금»인지 다시 확인한다.
         grave = "%s.stale.%s" % (self.path, uuid.uuid4().hex[:8])
         try:
-            os.rename(self.path, grave)
+            fs_retry(os.rename, self.path, grave, tries=8)
         except OSError:
             return
         moved = read_json(grave, {})
@@ -763,7 +780,7 @@ class Session:
             ensure_dir(self.dir)
             try:
                 if os.path.getsize(self.log_path) > 1024 * 1024:
-                    os.replace(self.log_path, self.log_path + ".1")
+                    fs_retry(os.replace, self.log_path, self.log_path + ".1", tries=4)
             except OSError:
                 pass
             fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -1207,7 +1224,7 @@ def confirm_delivery_ex(sess, delivery_id, evidence, now=None, turn_id=None, cfg
         write_json(sess.state_path, st)
         try:
             ensure_dir(sess.done_dir)
-            os.replace(os.path.join(sess.inbox_dir, info.get("file", "")),
+            fs_retry(os.replace, os.path.join(sess.inbox_dir, info.get("file", "")),
                        os.path.join(sess.done_dir, info.get("file", "")))
         except OSError:
             pass
@@ -1790,7 +1807,7 @@ def outbox_flush(sess, api, cfg, deadline=None):
 def _move(path, folder):
     try:
         ensure_dir(folder)
-        os.replace(path, os.path.join(folder, os.path.basename(path)))
+        fs_retry(os.replace, path, os.path.join(folder, os.path.basename(path)))
     except OSError:
         pass
 
@@ -2090,7 +2107,7 @@ def session_started(engine, key, transcript_path=None, now=None, supersede_waite
     if supersede_waiter:
         # 낡은 대기가 쥔 잠금을 비운다 — 그 대기는 다음 바퀴에서 waiter_gen 이 바뀐 것을 보고 스스로 끝난다(release 는 nonce 가 달라 남의 잠금을 지우지 않는다).
         try:
-            os.unlink(os.path.join(sess.dir, "waiter.lock"))
+            fs_retry(os.unlink, os.path.join(sess.dir, "waiter.lock"), tries=8)
             sess.log("waiter_superseded")
         except OSError:
             pass

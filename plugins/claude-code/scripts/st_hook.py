@@ -715,6 +715,19 @@ MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait, "kick": mo
          "session-start": mode_session_start, "session-end": mode_session_end, "subagent-stop": mode_subagent_stop}
 
 
+def _where(exc):
+    """(0.6.5) 예외가 난 마지막 자리 « 파일:줄 함수» — 파일 이름·줄·함수 이름뿐이라 본문·토큰이 섞이지 않는다."""
+    try:
+        tb = exc.__traceback__
+        while tb is not None and tb.tb_next is not None:
+            tb = tb.tb_next
+        if tb is None:
+            return ""
+        return " %s:%d %s" % (os.path.basename(tb.tb_frame.f_code.co_filename), tb.tb_lineno, tb.tb_frame.f_code.co_name)
+    except Exception:
+        return ""
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
     if mode == "keepalive-hold":            # 훅이 아니라 메인 세션의 백그라운드 Bash 가 부른다(입력은 인자 · stdin 없음)
@@ -740,7 +753,7 @@ def main(argv):
             path = os.path.join(S.ensure_dir(S.home()), "hook_errors.log")
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
-                f.write("%d %s %s\n" % (int(time.time()), mode, type(exc).__name__))
+                f.write("%d %s %s%s\n" % (int(time.time()), mode, type(exc).__name__, _where(exc)))
         except OSError:
             pass
         return 0
