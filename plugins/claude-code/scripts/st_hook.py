@@ -425,7 +425,8 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
 
 
 def _hold_cmd(sid, ka):
-    return 'python3 "%s" keepalive-hold %s %s' % (os.path.join(HERE, "st_hook.py"), sid, ka)
+    # (0.6.2) «python3» 이름에 기대지 않는다 — 지금 이 훅을 돌리고 있는 파이썬 그대로(Windows 는 python3 가 Store 바로가기일 수 있다 · run.sh 주석).
+    return '"%s" "%s" keepalive-hold %s %s' % (sys.executable or "python3", os.path.join(HERE, "st_hook.py"), sid, ka)
 
 
 def _hold_how(sid, ka):

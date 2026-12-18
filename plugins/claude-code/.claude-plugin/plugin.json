@@ -1,7 +1,7 @@
 {
   "name": "sessiontalk",
   "displayName": "세션톡",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "이 세션을 세션톡에 연결한다 — 세션톡의 글을 세션에, 세션의 답을 세션톡에 전달(시제품)",
   "author": { "name": "worknote2 sessiontalk" },
   "keywords": ["sessiontalk", "chat", "relay"]
