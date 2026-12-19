@@ -709,6 +709,16 @@ def mode_session_start(ev):
     return 0
 
 
+def mode_start_wait(ev):
+    """(0.6.8) 세션 시작 훅: 시작 처리 뒤 곧바로 쉬는 창 대기로 들어간다.
+    왜: 대기는 Stop 훅에서만 떴다 → 앱을 다시 켠 뒤 사용자가 말을 걸지 않으면(턴이 없으면) 대기가 없어 본체에는 «연결 끊김» 으로 보이고
+    세션톡 글이 들어오지 못했다(2026-12-19 노트북 실측: 재시작 뒤 9시간 «연결 끊김», 보낸 글 미전달).
+    시작 처리와 대기를 훅 둘로 나누지 않는 이유: 같은 사건의 훅은 동시에 돈다 — 대기가 먼저 잠금을 잡으면 시작 처리가 그것을 «이전 창의 대기» 로 보고 물러나게 한다.
+    턴이 돌고 있으면 대기는 조회하지 않고 기다리고(turn_busy), 턴 끝의 Stop 훅 wait 는 잠금이 잡혀 있어 바로 끝난다 — 대기는 늘 하나다."""
+    mode_session_start(ev)
+    return mode_wait(ev)
+
+
 def mode_session_end(ev):
     sid = _sid(ev)
     if sid:
@@ -717,7 +727,7 @@ def mode_session_end(ev):
 
 
 MODES = {"prompt": mode_prompt, "stop": mode_stop, "wait": mode_wait, "kick": mode_kick,
-         "session-start": mode_session_start, "session-end": mode_session_end, "subagent-stop": mode_subagent_stop}
+         "session-start": mode_session_start, "start-wait": mode_start_wait, "session-end": mode_session_end, "subagent-stop": mode_subagent_stop}
 
 
 def _where(exc):

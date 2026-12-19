@@ -2,7 +2,7 @@
   "description": "세션톡 중계 — 등록되지 않았거나 off 인 세션에서는 모든 훅이 즉시 끝난다",
   "hooks": {
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/st_hook.py\" session-start", "timeout": 10 } ] }
+      { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/st_hook.py\" start-wait", "asyncRewake": true, "timeout": 604800 } ] }
     ],
     "SessionEnd": [
       { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" \"${CLAUDE_PLUGIN_ROOT}/scripts/st_hook.py\" session-end", "timeout": 5 } ] }
