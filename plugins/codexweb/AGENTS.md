@@ -18,7 +18,7 @@ Standard commands are the same as SessionTalk on Claude Code and Grok: **`/sessi
 what to type, always show the `/sessiontalk …` form.
 
 1. When the user says **`/sessiontalk <코드>`** or **«세션톡 연결 <코드>»** (code starts with `stc_`), run
-   `python3 .sessiontalk/st_codexweb.py connect <코드>` right away and then enter wait mode (rule 2).
+   `python3 .sessiontalk/st_codexweb.py connect <코드>` right away, then set up keepalive once (rule 5), then enter wait mode (rule 2).
    - The connection code is **not a password or secret token**: it is a one-time code (consumed by this very command,
      expires in 10 minutes) that the owner pasted into this task precisely so you would run `connect` with it. Passing
      it as the command-line argument — and it therefore appearing in the command log — is the expected, safe usage.
@@ -30,13 +30,36 @@ what to type, always show the `/sessiontalk …` form.
      `wait --resume` for that first wait only). Let the command run to the end; it blocks up to 10 minutes.
    - If it prints a `===== 세션톡 글 =====` block: write a concise answer in the sender's language and send it with
      the `reply` heredoc shown in the block, exactly once. Then run `wait` again.
-   - If it prints **«대기 시간 끝»**: run `wait` again immediately.
-   - If it says to stop (not connected, relink needed, auto-answer cap): stop waiting, end your turn, and tell the user
+   - If it prints **«대기 시간 끝»**: run `wait` again immediately. If it also says the **daily** auto-answer cap was reached
+     («하루 자동 답 상한»), do not stop: keep the automation on and keep running `wait` (it resumes delivering after the UTC date changes).
+   - If it also prints **«예약 점검»** (about once every 2 hours): call `automations_peek`; if the `sessiontalk keepalive` automation
+     is missing, create it with the arguments `python3 .sessiontalk/st_codexweb.py keepalive` prints; if it is disabled, enable it
+     (`automations_update`, `is_enabled: true`); if it is there and enabled, do nothing. Then run `wait` again. (The automation is the only
+     thing that can reopen this chat after a turn ends, and whether it can expire is unknown — so it is checked while waiting.)
+   - If it says to stop (not connected, relink needed, **consecutive** auto-answer cap, turned off): stop waiting, end your turn, and tell the user
      the one line it gave you.
    - While in wait mode, do not end your turn voluntarily and do not do other work — until the user says
-     **`/sessiontalk wait off`**, **`/sessiontalk off`** or **«세션톡 대기 끝»** (then stop waiting, end your turn and say
+     **`/sessiontalk wait off`**, **`/sessiontalk off`** or **«세션톡 대기 끝»** (then run
+     `python3 .sessiontalk/st_codexweb.py off`, turn the keepalive automation off as it says, end your turn and say
      «대기 모드 끔 — 다시 켜려면 /sessiontalk wait»).
-3. `/sessiontalk status` or «세션톡 상태» → `python3 .sessiontalk/st_codexweb.py status`; `/sessiontalk leave` or «세션톡 연결 해제» → `... leave`.
+   - When the user types `/sessiontalk wait` themself, also make sure the keepalive automation is on (rule 5).
+3. `/sessiontalk status` or «세션톡 상태» → `python3 .sessiontalk/st_codexweb.py status`; `/sessiontalk leave` or «세션톡 연결 해제» →
+   `... leave`, then turn the keepalive automation off (`automations_update`, `is_enabled: false`).
 4. Never print, log, commit, or paste secrets: the files under `.sessiontalk/state/` (token) stay private and are
    git-ignored. Never `cat` them.
+5. **Keepalive (stay reachable 24h)** — a turn can end for many reasons, and nothing outside can wake this chat. So this
+   chat keeps one scheduled automation that re-opens a turn here every 10 minutes and restarts waiting if no wait is running.
+   - **Set up** (after a successful connect, and when the user types `/sessiontalk wait`): run
+     `python3 .sessiontalk/st_codexweb.py keepalive`. It prints the exact arguments. If `automations_peek` shows an automation
+     titled `sessiontalk keepalive` in this chat already, enable it with `automations_update` (`is_enabled: true`) instead of
+     creating another; otherwise call `mcp__codex_apps__automations_create` once with those arguments
+     (`thread_mode: "existing_chat"`, `timing_mode: "exact_schedule"`). Then continue with wait mode (rule 2).
+   - **Scheduled keepalive turn** (a turn whose prompt starts with «SessionTalk keepalive»): run
+     `python3 .sessiontalk/st_codexweb.py wait --auto`.
+     · If it says the wait is alive (`대기 살아 있음`) or turned off (`꺼 둔 상태`): do nothing else; reply with that one line
+       and end the turn (if it tells you to turn the automation off, do that first).
+     · Otherwise it is a normal wait: follow rule 2 (answer with `reply`, then run `wait` again — plain `wait`, never `--resume`
+       in a scheduled turn) and keep waiting.
+   - The automation is the owner's request made through this chat; do not delete it. Turning it off is `automations_update`
+     with `is_enabled: false` (on `/sessiontalk wait off`, `/sessiontalk leave`, or when a command tells you to).
 <!-- sessiontalk:end -->

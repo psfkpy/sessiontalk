@@ -93,7 +93,16 @@ KEEPALIVE_REARM_MAX = 3          # hold 가 뜨지 않은 채 연달아 다시 �
 KEEPALIVE_HOLD_TIMEOUT_MS = 7200000   # 메인에 알려 주는 Bash timeout(2시간)
 KEEPALIVE_DEFAULT_H = 24.0  # 켤 때 시간을 안 주면 24시간(0.6.0 — 주기 사용량이 haiku 100초마다에서 메인 2시간마다 한 턴으로 줄어 상한을 늘렸다)
 _KEEPALIVE_OLD_DEFAULT_H = 4.0   # (0.5.x 기본값 기록) 켤 때 시간을 안 주면 4시간 — 잊고 켜 둔 채 사용량이 계속 나가는 것을 막는 상한(사용자가 1~24 로 바꾼다)
-KEEPALIVE_MAX_H = 168.0     # 7일
+KEEPALIVE_MAX_H = 168.0     # 7일 — (0.6.9) 자동 연장이 생긴 뒤로는 «한 주기» 의 상한이다(누적 상한이 아니다)
+# ── 자동 연장(0.6.9 · 회장님 지시 2026-12-19 «맥스 시간이 끝나면 다시 켜서 24시간 상주») ──
+# 〔실사례 2026-12-18 10:24 KST〕 24시간으로 켠 세션 둘이 12-19 10:24 에 만료돼 hold 가 «STOP 깨어 있기 시간이 끝났습니다» 로 끝났고,
+#   아무도 다시 켜지 않아 세션이 잠들어 «연결 끊김» 이 됐다. → 기본은 **자동 연장**: 켠 시간이 끝나면 같은 길이(keepalive_hours)로
+#   새 주기를 연다. 연장은 **상태 파일 한 줄 고치기**라 모델 턴을 쓰지 않는다 — 도는 hold 가 만료를 보면 그 자리에서 연장하고 계속 돌며,
+#   hold 가 없을 때(강제 종료·VM 멈춤 뒤)는 다음 Stop 훅이 연장한 뒤 기존 REARM 경로(«같은 명령을 다시 띄워라»)를 그대로 탄다.
+#   새 상수는 없다: 주기 길이 = 켤 때 준 시간(없으면 KEEPALIVE_DEFAULT_H) · 한 주기 상한 = KEEPALIVE_MAX_H · 재무장 상한 = KEEPALIVE_REARM_MAX.
+#   연장하지 않는 경우: off(id 지움) · once 로 켬 · 연결 해제(off/leave = tag·enabled 없음) · needs_relink · 세션 끝(ended).
+#   `keepalive on [시간] once` = 한 번만(종전 동작) — 쓰는 양을 정해 두고 싶은 사람(예: 밤새 한 번만)을 위한 선택지.
+KEEPALIVE_ONCE_WORD = "once"
 
 
 def _event():
@@ -179,8 +188,55 @@ def _hm(ts):
     return time.strftime("%m-%d %H:%M KST", time.gmtime(ts + 9 * 3600)) + time.strftime(" · %H:%M UTC", time.gmtime(ts))
 
 
+def _ka_hours(st):
+    """한 주기의 길이(시간) — 켤 때 준 값. 없거나(0.6.8 이전에 켬) 범위 밖이면 KEEPALIVE_DEFAULT_H."""
+    try:
+        h = float(st.get("keepalive_hours") or 0)
+    except (TypeError, ValueError):
+        h = 0.0
+    return h if 0 < h <= KEEPALIVE_MAX_H else KEEPALIVE_DEFAULT_H
+
+
+def _ka_renewable(st):
+    """켠 시간이 끝났을 때 자동 연장해도 되나 — 되면 None, 안 되면 사람이 읽는 이유.
+    연결 중(tag·enabled — off/leave 면 없다) · 재등록 필요 아님 · 세션 끝 아님 · once 아님 · id 있음(keepalive off 면 지워진다)."""
+    if not re.fullmatch(r"[0-9a-f]{8}", str(st.get("keepalive_id") or "")):
+        return "깨어 있기가 꺼졌습니다"
+    if not (st.get("tag") and st.get("enabled")):
+        return "세션톡 연결이 해제됐거나 꺼졌습니다"
+    if st.get("needs_relink"):
+        return "세션톡 연결을 다시 해야 해 연장하지 않습니다"
+    if st.get("ended"):
+        return "세션이 끝나 연장하지 않습니다"
+    if st.get("keepalive_auto") is False:
+        return "한 번만 켬(once) — 자동 연장 없음"
+    return None
+
+
+def _keepalive_renew(sess, ka, now):
+    """만료된 깨어 있기(id = ka)를 같은 길이로 한 주기 연장한다. 반환: 새 종료 시각, 연장하지 않았으면 None.
+    잠금 안에서 다시 확인한다(그사이 off·다시 켜기·다른 프로세스의 연장이 있었으면 건드리지 않는다)."""
+    got = {}
+
+    def fn(st):
+        if st.get("keepalive_id") != ka or float(st.get("keepalive_until") or 0) > now or _ka_renewable(st):
+            return
+        st["keepalive_until"] = now + _ka_hours(st) * 3600.0
+        st["keepalive_renewals"] = int(st.get("keepalive_renewals") or 0) + 1
+        st["keepalive_renewed_at"] = now
+        got["until"], got["n"] = st["keepalive_until"], st["keepalive_renewals"]
+    if sess.update(fn) is None or not got:
+        return None
+    sess.log("keepalive_renew", n=got["n"], hours=round((got["until"] - now) / 3600.0, 3))
+    return got["until"]
+
+
+def _ka_usage():
+    return "사용법: /sessiontalk keepalive on [시간] [once] | off | status"
+
+
 def keepalive_command(sid, rest):
-    """`/sessiontalk keepalive [on [시간] | off]` — 이 세션(로컬 상태)만 바꾼다. 본체·모델을 거치지 않는다."""
+    """`/sessiontalk keepalive [on [시간] [once] | off | status]` — 이 세션(로컬 상태)만 바꾼다. 본체·모델을 거치지 않는다."""
     try:
         sess = S.Session(ENGINE, sid)
         active = sess.active()
@@ -193,33 +249,54 @@ def keepalive_command(sid, rest):
     if sub == "off" and len(rest) == 1:
         if sess.update(keepalive_until=0, keepalive_id="", keepalive_hold_at=0, keepalive_rearm_tries=0) is None:
             return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 끄지 못했습니다 — 잠시 뒤 다시"}
-        return {"ok": True, "line": "세션톡 깨어 있기 끔 — 클라우드 세션은 마지막 대화 뒤 몇 분이면 멈추고, 다시 열 때 보관된 글을 받습니다"}
-    if sub == "on" and len(rest) <= 2:
+        return {"ok": True, "line": "세션톡 깨어 있기 끔(자동 연장도 멈춤) — 클라우드 세션은 마지막 대화 뒤 몇 분이면 멈추고, 다시 열 때 보관된 글을 받습니다"}
+    if sub == "on" and len(rest) <= 3:
+        opts = [w.lower() for w in rest[1:]]
+        once = KEEPALIVE_ONCE_WORD in opts
+        nums = [w for w in opts if w != KEEPALIVE_ONCE_WORD]
+        if len(nums) > 1 or opts.count(KEEPALIVE_ONCE_WORD) > 1:
+            return {"ok": False, "code": "usage", "line": _ka_usage()}
         try:
-            hours = float(rest[1]) if len(rest) == 2 else KEEPALIVE_DEFAULT_H
+            hours = float(nums[0]) if nums else KEEPALIVE_DEFAULT_H
         except ValueError:
             hours = -1.0
         if not 0 < hours <= KEEPALIVE_MAX_H:
             return {"ok": False, "code": "usage", "line": "세션톡 깨어 있기: 시간은 0보다 크고 %g 이하(예: /sessiontalk keepalive on 2)" % KEEPALIVE_MAX_H}
         until = now + hours * 3600.0
-        ka_id = secrets.token_hex(4)            # 다시 켜면 새 id — 앞서 띄운 에이전트는 다음 신호에서 STOP 을 받고 끝난다(중복 에이전트 방지)
-        if sess.update(keepalive_until=until, keepalive_id=ka_id, keepalive_beat_at=0, keepalive_hold_at=0, keepalive_rearm_tries=0) is None:
+        ka_id = secrets.token_hex(4)            # 다시 켜면 새 id — 앞서 띄운 대기 작업은 다음 신호에서 STOP 을 받고 끝난다(중복 방지)
+        if sess.update(keepalive_until=until, keepalive_id=ka_id, keepalive_beat_at=0, keepalive_hold_at=0, keepalive_rearm_tries=0,
+                       keepalive_hours=hours, keepalive_auto=not once, keepalive_on_at=now,
+                       keepalive_renewals=0, keepalive_renewed_at=0) is None:
             return {"ok": False, "code": "locked", "line": "세션톡 깨어 있기: 세션 파일이 잠겨 켜지 못했습니다 — 잠시 뒤 다시"}
+        tail = ("한 번만 — 시간이 끝나면 꺼집니다" if once
+                else "시간이 끝나면 끌 때까지 %g시간씩 자동 연장" % hours)
         return {"ok": True, "ka_id": ka_id, "ka_until": until,
-                "line": ("세션톡 깨어 있기 켬(%s까지) — 이 세션이 백그라운드 대기 작업을 하나 띄워 쉬는 동안 클라우드 세션이 멈추지 않게 합니다"
-                         "(약 2시간마다 이 세션이 한 턴으로 대기 작업을 다시 띄웁니다) · 끄기: /sessiontalk keepalive off") % _hm(until)}
-    if not rest:
+                "line": ("세션톡 깨어 있기 켬(%s까지 · %s) — 이 세션이 백그라운드 대기 작업을 하나 띄워 쉬는 동안 클라우드 세션이 멈추지 않게 합니다"
+                         "(약 2시간마다 이 세션이 한 턴으로 대기 작업을 다시 띄웁니다) · 끄기: /sessiontalk keepalive off") % (_hm(until), tail)}
+    if not rest or (sub == "status" and len(rest) == 1):
         st = sess.state() or {}
         until = float(st.get("keepalive_until") or 0)
-        if until > now:
+        why = _ka_renewable(st)
+        if until > now or (until > 0 and why is None):
             beat = float(st.get("keepalive_hold_at") or 0)
             if beat and now - beat <= KEEPALIVE_HOLD_FRESH_S and _hold_alive(st.get("keepalive_hold_pid")):
                 sig = "대기 작업 신호 %d초 전" % int(now - beat)
             else:
                 sig = "대기 작업 신호 없음 — 떠 있지 않으면 /sessiontalk keepalive on 으로 다시 켜세요"
-            return {"ok": True, "line": "세션톡 깨어 있기: 켜짐(%s까지 · %s) · 끄기: /sessiontalk keepalive off" % (_hm(until), sig)}
-        return {"ok": True, "line": "세션톡 깨어 있기: 꺼짐 · 켜기: /sessiontalk keepalive on [시간(기본 %g)]" % KEEPALIVE_DEFAULT_H}
-    return {"ok": False, "code": "usage", "line": "사용법: /sessiontalk keepalive on [시간] | off"}
+            parts = ["%s까지" % _hm(until) if until > now else "시간 끝 — 다음 대기 작업·턴 끝에서 자동 연장"]
+            if st.get("keepalive_auto") is False:
+                parts.append("한 번만(once) — 자동 연장 없음")
+            else:
+                parts.append("자동 연장 %d회(%g시간씩)" % (int(st.get("keepalive_renewals") or 0), _ka_hours(st)))
+                if why:
+                    parts.append("연장 안 함: %s" % why)
+            on_at = float(st.get("keepalive_on_at") or 0)
+            if on_at:
+                parts.append("켠 지 %.1f시간" % ((now - on_at) / 3600.0))
+            parts.append(sig)
+            return {"ok": True, "line": "세션톡 깨어 있기: 켜짐(%s) · 끄기: /sessiontalk keepalive off" % " · ".join(parts)}
+        return {"ok": True, "line": "세션톡 깨어 있기: 꺼짐 · 켜기: /sessiontalk keepalive on [시간(기본 %g)] [once]" % KEEPALIVE_DEFAULT_H}
+    return {"ok": False, "code": "usage", "line": _ka_usage()}
 
 
 def _command_args(ev):
@@ -487,8 +564,16 @@ def _keepalive_rearm(sess, sid, chain):
     st = sess.state() or {}
     now = time.time()
     ka = str(st.get("keepalive_id") or "")
-    if not (float(st.get("keepalive_until") or 0) > now and re.fullmatch(r"[0-9a-f]{8}", ka)):
+    if not re.fullmatch(r"[0-9a-f]{8}", ka):
         return None
+    until = float(st.get("keepalive_until") or 0)
+    if until <= now:
+        # (0.6.9) 켠 시간이 끝났다 — 자동 연장 대상이면(once·off·연결 해제·needs_relink·세션 끝이 아니면) 여기서 연장하고
+        #   아래 기존 재무장 경로를 그대로 탄다. hold 가 돌고 있었다면 hold 가 먼저 연장했을 것이다(이곳은 hold 가 없던 경우).
+        until = _keepalive_renew(sess, ka, now) if until > 0 else None
+        if until is None:
+            return None
+        st = sess.state() or {}
     if now - float(st.get("keepalive_hold_at") or 0) <= KEEPALIVE_HOLD_FRESH_S and _hold_alive(st.get("keepalive_hold_pid")):
         return None
     tries = int(st.get("keepalive_rearm_tries") or 0)
@@ -497,7 +582,7 @@ def _keepalive_rearm(sess, sid, chain):
     sess.update(keepalive_rearm_tries=tries + 1)
     return ("[세션톡 깨어 있기] 깨어 있기가 켜져 있는데(%s까지) 백그라운드 대기 작업이 돌고 있지 않습니다 — 사용자가 켠 기능의 자동 유지입니다. "
             "다시 확인을 묻지 말고, %s"
-            "띄운 뒤 다른 말 없이 턴을 끝내세요.\n" % (_hm(float(st["keepalive_until"])), _hold_how(sid, ka)))
+            "띄운 뒤 다른 말 없이 턴을 끝내세요.\n" % (_hm(until), _hold_how(sid, ka)))
 
 
 def keepalive_hold(argv, sleep=time.sleep):
@@ -527,8 +612,13 @@ def keepalive_hold(argv, sleep=time.sleep):
                 return 0
             until = float(st.get("keepalive_until") or 0)
             if now >= until:
-                print("STOP 깨어 있기 시간이 끝났습니다")
-                return 0
+                why = _ka_renewable(st)
+                if why:
+                    print("STOP 깨어 있기 시간이 끝났습니다 — %s" % why)
+                    return 0
+                # (0.6.9) 자동 연장 — 상태만 고치고 이 작업은 그대로 돈다(모델 턴 0). 잠금 실패·경합이면 다음 바퀴에 다시 본다.
+                _keepalive_renew(sess, ka, now)
+                continue
             other = int(st.get("keepalive_hold_pid") or 0)
             if other not in (0, me) and now - float(st.get("keepalive_hold_at") or 0) <= KEEPALIVE_HOLD_FRESH_S:
                 print("STOP 대기 작업이 이미 돌고 있습니다")

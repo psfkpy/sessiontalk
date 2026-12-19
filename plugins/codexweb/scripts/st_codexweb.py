@@ -2,8 +2,11 @@
 """세션톡 · ChatGPT 웹 Codex(chatgpt.com/codex 클라우드 작업) 연결 도구 — 에이전트가 셸에서 직접 부르는 명령.
 
     python3 .sessiontalk/st_codexweb.py connect <연결 코드>     이 작업을 세션톡에 연결(코드는 1회용 · 화면에 찍지 않는다)
-    python3 .sessiontalk/st_codexweb.py wait [--max-min N] [--resume]
+    python3 .sessiontalk/st_codexweb.py wait [--max-min N] [--resume | --auto]
                                                                세션톡 글이 올 때까지 막고 있다가 글·답 번호를 찍고 끝난다
+                                                               (--auto = 예약 턴용: 대기가 이미 살아 있거나 꺼 둔 상태면 곧바로 끝난다)
+    python3 .sessiontalk/st_codexweb.py keepalive             같은 채팅 예약(automations_create) 인자를 JSON 으로 찍는다
+    python3 .sessiontalk/st_codexweb.py off                   대기 끔 표시(예약 턴이 대기를 다시 켜지 않는다) + 예약 끄기 안내
     python3 .sessiontalk/st_codexweb.py reply <답 번호> <<'ST_REPLY_END'
     (답 글)
     ST_REPLY_END                                               그 글에 한 번만 답한다(답은 표준 입력 · 따옴표 걱정 없음)
@@ -14,7 +17,8 @@
   · 에이전트 인터넷은 기본 꺼짐 — 사용자가 환경 설정에서 허용 도메인(3-38-60-10.sslip.io)을 더해야 본체에 닿는다.
   · 같은 작업의 VM·파일은 후속 메시지 사이에 약 7일 남는다 → 상태는 저장소 작업 폴더(.sessiontalk/state/)에 둔다.
   · 셸 `sleep 120` 이 끝까지 돌았다(30초 끊김 없음) → wait 는 기본 10분 막고 있는다.
-  · 바깥에서 작업을 깨울 길이 없다 → 대기는 에이전트가 wait 를 되풀이하는 동안만 된다.
+  · 바깥에서 작업을 깨울 길은 없지만, 그 채팅 안의 예약(automations_create · thread_mode existing_chat · 최소 10분 간격)이
+    사용자 입력 없이 같은 채팅·같은 컨테이너에 턴을 연다(실측 2026-12-18) → 턴이 끝나도 예약 턴이 `wait --auto` 로 대기를 다시 켠다.
 상태·잠금·재시도·결속·상한은 같은 폴더 stplugin.py(공통 부품 사본 — 고치지 않는다)가 한다.
 """
 import os
@@ -24,7 +28,7 @@ import sys
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.6.0"
+TOOL_VERSION = "0.7.1"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -51,7 +55,26 @@ TIMEOUT_LINE = "대기 시간 끝 — 같은 명령을 다시 실행해 계속 �
 CONNECT_WORDS = "/sessiontalk <코드>"
 WAIT_ON_WORDS = "/sessiontalk wait"
 WAIT_OFF_WORDS = "/sessiontalk wait off"
-CAPS = {"idle_receive": False}      # 쉬는 창 수신 수단 없음(깨우기 없음) — 대기는 wait 가 도는 동안만
+CAPS = {"idle_receive": False}      # 쉬는 창 수신 수단 없음 — 대기는 wait 가 도는 동안만(턴이 끝나면 예약 턴이 다시 켠다)
+OFF_FILE = "codexweb_off.json"      # «대기 끔» 표시 — 있으면 예약 턴(wait --auto)이 대기를 다시 켜지 않는다
+HEARTBEAT_S = 15.0                  # 대기 중인 wait 가 «살아 있음» 을 적는 간격
+ALIVE_STALE_S = 60.0                # 이보다 오래 적지 않은 wait 는 죽은 것으로 본다
+KEEPALIVE_TITLE = "sessiontalk keepalive"
+KEEPALIVE_EVERY_MIN = 10            # 웹 Codex 예약의 최소 간격(실측: 10분 미만은 받지 않는다)
+# ── 상주 재기동(0.7.1 · 회장님 지시 2026-12-19 «맥스 시간이 끝나면 다시 켜서 24시간 상주») ──
+# 상주가 끝나는 지점과 이 판의 재기동 규칙(전부 출력 줄 + AGENTS.md 규칙 · 종료 코드는 0 그대로 — 0 아닌 값은 에이전트가 «실패» 로 읽고 되풀이한다):
+#   ① wait 한 번의 시간 끝(기본 10분 · 상한 WAIT_MAX_MIN) → TIMEOUT_LINE → 같은 명령 다시(0.7.0 그대로)
+#   ② 턴이 끝남(이유 무관 · 턴 길이 상한은 〔미실측〕) → 같은 채팅 예약 턴이 wait --auto 로 다시 켬(0.7.0 그대로)
+#   ③ 예약 자체가 사라지거나 꺼짐 — 만료 기한이 있는지 〔미확인〕(코드·문서 근거 없음 · 실측은 1회 재기동뿐). 턴이 끝난 뒤에는 고칠 길이 없으므로,
+#      대기가 도는 동안 AUTOMATION_CHECK_S 마다 한 번 TIMEOUT_LINE 뒤에 «예약 점검» 을 붙여 에이전트가 peek → 없으면 만들고·꺼졌으면 켠다.
+#   ④ 하루 자동 답 상한(daily_max) — 0.7.0 은 대기를 멈추고 예약까지 끄게 해 그날로 상주가 끝났다. 하루 상한은 UTC 날짜가 바뀌면 저절로 풀리므로
+#      이제는 글을 꺼내지 않은 채 계속 기다린다(턴 유지 · 예약 유지) → 날짜가 바뀌면 같은 wait 가 이어서 꺼낸다.
+#   ⑤ 연속 자동 답 상한(consecutive_max) — 사람의 입력이 있어야 풀리는 안전장치라 종전대로 멈춘다(회장님 결정 사항 · README).
+#   ⑥ 연결 없음·재연결 필요·대기 끔(off)·leave — 재기동하지 않는다(종전대로 예약을 끄게 한다).
+AUTOMATION_CHECK_S = WAIT_MAX_MIN * 60.0   # 115분 — 근거: wait 한 번의 상한과 같은 값(= Claude 깨어 있기 재무장 주기 KEEPALIVE_HOLD_S 6900초)
+KA_FILE = "codexweb_keepalive.json"        # 상주 기록(예약 점검 시각·예약 턴 재기동 횟수) — 토큰 없음
+RC_USAGE = 2                        # 사용법 오류(모르는 명령·잘못된 인자)
+RC_FAIL = 1                         # 예외로 실패(같은 명령을 다시)
 
 
 def out(line):
@@ -133,8 +156,11 @@ def cmd_connect(args):
         # 사용자가 직접 보낸 연결 요청 = 사용자 활동 — 연속 자동 답 계수를 0 으로(공통 부품의 사용자 턴 경계)
         S.user_prompt(ENGINE, key, None)
         sess.log("cw_connect")
+        _set_off(False)
+        _ka_mark(check_at=time.time())       # 곧바로 keepalive 로 예약을 건다 — 점검은 AUTOMATION_CHECK_S 뒤부터
         out(line)
-        out("다음: 세션톡 대기 모드로 들어가세요 — `%s wait` 를 실행하고 그 출력의 안내를 따르세요." % _self_cmd())
+        out("다음: ① `%s keepalive` 로 같은 채팅 예약(깨어 있기)을 한 번 걸고 ② 세션톡 대기 모드로 들어가세요 — "
+            "`%s wait` 를 실행하고 그 출력의 안내를 따르세요." % (_self_cmd(), _self_cmd()))
         out("사용자 안내: 대기 끄기 %s · 다시 켜기 %s · 상태 /sessiontalk status · 떠나기 /sessiontalk leave"
             % (WAIT_OFF_WORDS, WAIT_ON_WORDS))
     else:
@@ -191,6 +217,7 @@ def cmd_status(_args):
         out("세션톡: 연결되지 않음 — 세션톡 화면에서 연결 코드를 받아 «%s» 를 보내세요" % CONNECT_WORDS)
     else:
         out(S.status(ENGINE, key).get("line") or "세션톡: 상태를 읽지 못했습니다")
+        out(keepalive_line())
     out(version_line())
     return 0
 
@@ -206,7 +233,10 @@ def cmd_leave(_args):
             os.unlink(os.path.join(S.home(), KEY_FILE))
         except OSError:
             pass
+        _set_off(True)
     out(res.get("line") or "세션톡: 처리했습니다")
+    if res.get("ok"):
+        out("이 채팅의 예약 «%s» 이 있으면 automations_update 로 끄세요(is_enabled false)." % KEEPALIVE_TITLE)
     return 0
 
 
@@ -253,31 +283,218 @@ def _cap_line(kind, cfg):
             % (head, WAIT_ON_WORDS, _self_cmd()))
 
 
+# ───────────── 깨어 있기: 대기 살아 있음 · 대기 끔 표시 · 예약 ─────────────
+AUTO_DISABLE = (" 예약 턴이라면: 이 채팅의 예약 «%s» 을 automations_update 로 끄세요(is_enabled false) — "
+                "사용자가 다시 /sessiontalk wait 를 보내면 켭니다." % KEEPALIVE_TITLE)
+AUTO_NOT_CONNECTED = NOT_CONNECTED + AUTO_DISABLE
+AUTO_OFF = ("세션톡 대기는 꺼 둔 상태입니다(/sessiontalk wait off) — 이 예약 턴은 아무것도 하지 말고 끝내세요."
+            + AUTO_DISABLE)
+AUTO_ALIVE = "세션톡 대기 살아 있음 — 이 예약 턴은 아무것도 하지 말고 «대기 살아 있음» 한 줄만 답하고 끝내세요."
+
+
+def _owner_path(sess):
+    return os.path.join(sess.dir, "cliwait.json")
+
+
+def _beat(sess, nonce):
+    """내가 대기 주인일 때만 «살아 있음» 시각을 새로 적는다(잠금 안 — 이어받은 새 wait 의 기록을 덮지 않는다)."""
+    with sess.locked(timeout=1.0) as held:
+        if not held:
+            return
+        rec = S.read_json(_owner_path(sess), {}) or {}
+        if rec.get("nonce") == nonce:
+            rec["ts"] = time.time()
+            S.write_json(_owner_path(sess), rec)
+
+
+def _release_owner(sess, nonce):
+    with sess.locked(timeout=1.0) as held:
+        if not held:
+            return
+        rec = S.read_json(_owner_path(sess), {}) or {}
+        if rec.get("nonce") == nonce:
+            rec["ts"] = 0
+            S.write_json(_owner_path(sess), rec)
+
+
+def _pid_is_wait(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, ValueError, TypeError, OverflowError):
+        return False
+    except PermissionError:
+        pass
+    try:
+        with open("/proc/%d/cmdline" % int(pid), "rb") as f:
+            cmd = f.read()
+    except OSError:
+        return True                 # /proc 이 없는 곳 — 살아 있는 pid 로만 판정
+    return b"st_codexweb" in cmd
+
+
+def wait_alive(sess, now=None):
+    """다른 wait 가 지금 돌고 있나 — 기록된 pid 가 살아 있는 st_codexweb 프로세스이고 «살아 있음» 이 ALIVE_STALE_S 안."""
+    now = time.time() if now is None else now
+    rec = S.read_json(_owner_path(sess), {}) or {}
+    try:
+        age = now - float(rec.get("ts") or 0)
+    except (TypeError, ValueError):
+        return False
+    if not 0 <= age <= ALIVE_STALE_S:
+        return False
+    return rec.get("pid") != os.getpid() and _pid_is_wait(rec.get("pid"))
+
+
+def _ka_path():
+    return os.path.join(S.home(), KA_FILE)
+
+
+def _ka_rec():
+    rec = S.read_json(_ka_path(), {})
+    return rec if isinstance(rec, dict) else {}
+
+
+def _ka_mark(bump=None, **fields):
+    """상주 기록 고치기(실패해도 무시 — 표시·점검 주기용). bump = 1 늘릴 칸 이름."""
+    try:
+        rec = _ka_rec()
+        if bump:
+            rec[bump] = int(rec.get(bump) or 0) + 1
+        rec.update(fields)
+        S.write_json(os.path.join(S.ensure_dir(S.home()), KA_FILE), rec)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _hm(ts):
+    return time.strftime("%m-%d %H:%M UTC", time.gmtime(ts)) if ts else "없음"
+
+
+AUTOMATION_CHECK = ("예약 점검(약 %d분마다 한 번): 이 채팅에 예약 «%s» 이 있고 켜져 있는지 automations_peek 로 보세요 — 없으면 `%s keepalive` 가 "
+                    "찍는 인자로 mcp__codex_apps__automations_create 를 한 번 부르고, 꺼져 있으면 automations_update 로 켜세요(is_enabled true). "
+                    "있고 켜져 있으면 아무것도 하지 않습니다. 예약은 턴이 끝난 뒤 이 채팅을 다시 여는 유일한 수단이고 만료가 있는지 확인되지 않아 "
+                    "대기가 도는 동안 미리 살려 둡니다. 그런 뒤 곧바로 wait 를 다시 실행하세요.")
+DAILY_NOTE = ("하루 자동 답 상한(%d)에 닿아 받은 글은 UTC 날짜가 바뀐 뒤부터 꺼냅니다 — 예약은 그대로 두고, 턴을 끝내지 말고 "
+              "같은 명령으로 계속 기다리세요.")
+
+
+def _off_path():
+    return os.path.join(S.home(), OFF_FILE)
+
+
+def _is_off():
+    return bool((S.read_json(_off_path(), {}) or {}).get("off"))
+
+
+def _set_off(flag):
+    if flag:
+        S.write_json(os.path.join(S.ensure_dir(S.home()), OFF_FILE), {"off": True, "ts": time.time()})
+    elif os.path.exists(_off_path()):
+        try:
+            os.unlink(_off_path())
+        except OSError:
+            pass
+
+
+def keepalive_spec(now=None):
+    """같은 채팅 예약(automations_create) 인자 — 첫 실행은 다음 10분 눈금(최소 5분 뒤) · 10분마다."""
+    now = time.time() if now is None else now
+    step = KEEPALIVE_EVERY_MIN * 60
+    start = (int(now) // step + 1) * step
+    if start - now < 300:
+        start += step
+    dt = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(start))
+    root = os.path.dirname(HERE) if HERE.replace(os.sep, "/").endswith("/.sessiontalk") else os.getcwd()
+    import shlex
+    prompt = ("SessionTalk keepalive (scheduled turn). Run exactly: cd %s && python3 .sessiontalk/st_codexweb.py wait --auto "
+              "— then follow the SessionTalk section of AGENTS.md, rule 5 (scheduled keepalive turn). "
+              "If it says the wait is alive or turned off, do nothing else and end this turn."
+              % shlex.quote(root))
+    return {"title": KEEPALIVE_TITLE, "thread_mode": "existing_chat", "timing_mode": "exact_schedule",
+            "schedule": "BEGIN:VEVENT\nDTSTART:%s\nRRULE:FREQ=MINUTELY;INTERVAL=%d\nEND:VEVENT" % (dt, KEEPALIVE_EVERY_MIN),
+            "prompt": prompt}
+
+
+def keepalive_line(now=None):
+    """상주 상태 한 줄 — 대기 켬/끔 · 지금 대기가 도는지 · 예약 턴이 대기를 다시 켠 횟수 · 예약 점검 안내 횟수."""
+    now = time.time() if now is None else now
+    sess, rec = _session(), _ka_rec()
+    if _is_off():
+        head = "대기 꺼 둠(%s 로 다시 켬)" % WAIT_ON_WORDS
+    else:
+        head = "대기 켬 · 지금 대기 %s" % ("도는 중" if sess is not None and wait_alive(sess, now) else "없음(다음 예약 턴이 다시 켬 · 최대 %d분)" % KEEPALIVE_EVERY_MIN)
+    return ("세션톡 깨어 있기: %s · 예약 턴 재기동 %d회(마지막 %s) · 예약 점검 안내 %d회(마지막 %s) · 하루 상한 대기 %d회"
+            % (head, int(rec.get("auto_starts") or 0), _hm(float(rec.get("auto_last") or 0)),
+               int(rec.get("checks") or 0), _hm(float(rec.get("check_at") or 0)), int(rec.get("daily_waits") or 0)))
+
+
+def cmd_keepalive(_args):
+    import json
+    if _session() is None:
+        out(NOT_CONNECTED)
+        return 0
+    _ka_mark(check_at=time.time())           # 지금 예약을 걸거나 켠다 — 점검은 AUTOMATION_CHECK_S 뒤부터
+    out("세션톡 깨어 있기 예약 — 이 채팅에 같은 제목(%s)의 예약이 이미 있으면(automations_peek) 새로 만들지 말고 "
+        "automations_update 로 켜세요(is_enabled true). 없으면 아래 인자 그대로 mcp__codex_apps__automations_create 를 한 번 부르세요"
+        "(schedule 의 \\n 은 실제 줄바꿈):" % KEEPALIVE_TITLE)
+    print(json.dumps(keepalive_spec(), ensure_ascii=False, indent=1))
+    return 0
+
+
+def cmd_off(_args):
+    _set_off(True)
+    sess = _session()
+    if sess is not None:
+        sess.log("cw_off")
+    out("세션톡 대기 끔 — 예약 턴이 대기를 다시 켜지 않습니다. 이 채팅의 예약 «%s» 을 automations_update 로 끄세요"
+        "(is_enabled false). 사용자에게: «대기 모드 끔 — 다시 켜려면 %s»" % (KEEPALIVE_TITLE, WAIT_ON_WORDS))
+    return 0
+
+
 def cmd_wait(args, sleep=time.sleep):
     try:
         max_min = float(_opt(args, "--max-min", WAIT_DEFAULT_MIN))
     except ValueError:
         max_min = -1.0
     if not 0 < max_min <= WAIT_MAX_MIN:
-        out("사용법: wait [--max-min N] [--resume] — N 은 0보다 크고 %g 이하(분)" % WAIT_MAX_MIN)
-        return 0
+        out("사용법: wait [--max-min N] [--resume | --auto] — N 은 0보다 크고 %g 이하(분)" % WAIT_MAX_MIN)
+        return RC_USAGE
+    auto = "--auto" in args
+    if auto and "--resume" in args:
+        out("사용법: --auto(예약 턴) 와 --resume(사용자가 직접 보낸 /sessiontalk wait) 은 함께 쓰지 않습니다")
+        return RC_USAGE
     sess = _session()
     if sess is None:
-        out(NOT_CONNECTED)
+        out(AUTO_NOT_CONNECTED if auto else NOT_CONNECTED)
         return 0
     st = sess.state() or {}
     if not S.binding_ok(sess, st):
-        out(RELINK)
+        out(RELINK + (AUTO_DISABLE if auto else ""))
         return 0
+    if auto:
+        if _is_off():
+            out(AUTO_OFF)
+            return 0
+        if wait_alive(sess):
+            sess.log("cw_auto_skip")
+            _ka_mark(check_at=time.time())   # 예약 턴이 왔다 = 예약이 살아 있다
+            out(AUTO_ALIVE)
+            return 0
+        sess.log("cw_auto_start")
+        _ka_mark(bump="auto_starts", auto_last=time.time(), check_at=time.time())
+    else:
+        _set_off(False)         # 사용자·에이전트가 대기를 켰다 — «대기 끔» 표시를 지운다
     if "--resume" in args:
         # 사용자가 이 작업에 직접 /sessiontalk wait(«세션톡 대기 모드») 를 보낸 직후에만 — 사용자 활동으로 쳐서 연속 상한 계수를 0 으로.
         # 웹 Codex 에는 «사용자 입력» 훅이 없어 이것이 유일한 신호다(에이전트의 자기 신고 — AGENTS.md 규칙).
         S.user_prompt(ENGINE, sess.key, None)
         sess.log("cw_resume")
     # 둘이 돌면 나중 것이 이어받는다(앞의 것은 조용히 끝남). 글 전달 기록(offer)은 공통 부품의 세션 잠금 안.
-    owner = os.path.join(sess.dir, "cliwait.json")
+    owner = _owner_path(sess)
     nonce = "%d-%s" % (os.getpid(), os.urandom(5).hex())
+    ppid0 = os.getppid()
     S.write_json(owner, {"nonce": nonce, "pid": os.getpid(), "ts": time.time()})
+    beat_at = time.time()
     sess.log("cw_wait_start", max_min=max_min)
     cfg = S.load_config()
     api = S.Api(cfg)
@@ -286,6 +503,7 @@ def cmd_wait(args, sleep=time.sleep):
     except Exception:
         pass
     deadline = time.time() + max_min * 60.0
+    daily_capped = False
     while True:
         st = sess.state() or {}
         if not st.get("tag") or not st.get("enabled"):
@@ -294,6 +512,15 @@ def cmd_wait(args, sleep=time.sleep):
         if (S.read_json(owner, {}) or {}).get("nonce") != nonce:
             out("다른 대기 명령이 이어받았습니다 — 이 출력은 무시하세요.")
             return 0
+        if os.getppid() != ppid0:
+            # 부른 셸이 사라졌다(턴이 끝나 남겨진 프로세스) — 아무도 읽지 않는 출력에 글을 꺼내지 않도록 조용히 끝낸다.
+            # 대기 기록을 지워 다음 예약 턴이 «살아 있음» 으로 오판하지 않게 한다.
+            sess.log("cw_orphan")
+            _release_owner(sess, nonce)
+            return 0
+        if time.time() - beat_at >= HEARTBEAT_S:
+            beat_at = time.time()
+            _beat(sess, nonce)
         did = _open_delivery(st)
         if not did:
             try:
@@ -305,19 +532,40 @@ def cmd_wait(args, sleep=time.sleep):
                 return 0
             d = S.offer_next(sess, cfg, "wait")
             did = d.get("delivery_id") if d.get("text") else None
-            if not did and d.get("capped"):
+            if not did and d.get("capped") == "daily":
+                # (0.7.1) 하루 상한은 UTC 날짜가 바뀌면 저절로 풀린다 — 멈추지 않고(예약도 끄지 않고) 글을 꺼내지 않은 채 계속 기다린다
+                if not daily_capped:
+                    daily_capped = True
+                    sess.log("cw_capped", kind="daily", waiting=True)
+                    _ka_mark(bump="daily_waits")
+                    try:
+                        S.notify_status(sess, api, "waiting", reason="cap_daily")
+                    except Exception:
+                        pass
+            elif not did and d.get("capped"):
                 sess.log("cw_capped", kind=d.get("capped"))
-                out(_cap_line(d["capped"], cfg))
+                out(_cap_line(d["capped"], cfg) + (AUTO_DISABLE if auto else ""))
+                _release_owner(sess, nonce)
                 return 0
         if did:
             block = _message_block(sess, did)
             if block:
                 sess.log("cw_wait_offer", delivery=did)
                 print(block)        # 본문은 _message_block 이 이미 가렸다
+                # 답을 쓰는 동안(수 분)에도 예약 턴이 «대기 살아 있음» 으로 보게 기록을 새로 적어 둔다 — 답 뒤 곧 wait 를 다시 돈다
+                _beat(sess, nonce)
                 return 0
         left = deadline - time.time()
         if left <= 0:
             out(TIMEOUT_LINE)
+            if daily_capped:
+                out(DAILY_NOTE % int(cfg.get("daily_max", 100)))
+            now = time.time()
+            if now - float(_ka_rec().get("check_at") or 0) >= AUTOMATION_CHECK_S:
+                _ka_mark(bump="checks", check_at=now)
+                sess.log("cw_automation_check")
+                out(AUTOMATION_CHECK % (int(AUTOMATION_CHECK_S // 60), KEEPALIVE_TITLE, _self_cmd()))
+            _beat(sess, nonce)
             return 0
         sleep(max(0.01, min(left, float(cfg.get("idle_poll_s", 2.0)) + random.uniform(0, 0.3))))
 
@@ -326,7 +574,7 @@ def cmd_reply(args):
     rid = args[0] if args else ""
     if not REPLY_ID_RE.match(rid):
         out("사용법: reply <답 번호(d+12자리)>  — 답 글은 표준 입력(heredoc)으로")
-        return 0
+        return RC_USAGE
     try:
         data = sys.stdin.buffer.read()
     except (OSError, AttributeError):
@@ -392,19 +640,20 @@ def cmd_reply(args):
 
 
 CLI = {"connect": cmd_connect, "wait": cmd_wait, "reply": cmd_reply, "status": cmd_status, "leave": cmd_leave,
-       "version": cmd_version}
-USAGE = "사용법: %s connect <연결 코드> | wait [--max-min N] [--resume] | reply <답 번호> | status | leave | version"
+       "version": cmd_version, "keepalive": cmd_keepalive, "off": cmd_off}
+USAGE = ("사용법: %s connect <연결 코드> | wait [--max-min N] [--resume | --auto] | reply <답 번호> | keepalive | off | "
+         "status | leave | version")
 
 
 def main(argv):
     if len(argv) < 2 or argv[1] not in CLI:
         out(USAGE % _self_cmd())
-        return 0
+        return RC_USAGE             # 모르는 명령은 성공(0)으로 끝내지 않는다
     try:
         return CLI[argv[1]](argv[2:]) or 0
     except Exception as exc:        # 에이전트가 부르는 명령 — 죽지 않고 한 줄로 알린다(예외 본문은 찍지 않는다)
         out("세션톡 %s 실패(%s) — 잠시 뒤 같은 명령을 다시 실행하세요." % (argv[1], type(exc).__name__))
-        return 0
+        return RC_FAIL
 
 
 if __name__ == "__main__":
