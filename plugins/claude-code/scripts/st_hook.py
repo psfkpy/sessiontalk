@@ -57,7 +57,13 @@ STOP_FEEDBACK_PREFIX = "Stop hook feedback:\n"
 #   origin.kind=task-notification 인 user 기록에 아래 앞뒤 고정 틀로 감싸여 남는다. 둘 다 떼어 낸 나머지가 넣은 글과 같아야 확인.
 WAKE_WRAP = ('<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\n'
              'Stop hook blocking error from command "Stop": ', "</system-reminder>")
-INPUT_PREFIXES = ("", STOP_FEEDBACK_PREFIX, WAKE_WRAP)
+# (0.6.10) 깨움 글의 틀에는 «그 대기를 띄운 훅의 이름» 이 들어간다. 0.6.8 부터 세션 시작 훅(start-wait)도 대기를 띄우므로
+#   'command "Stop"' 뿐 아니라 'command "SessionStart:<계기>"' 로도 남는다(2026-12-20 노트북 실측: "SessionStart:compact" —
+#   틀이 달라 확인에 실패했고 답이 올라가지 않았다). 계기 이름은 Claude Code 의 SessionStart source 값(startup·resume·clear·compact)과
+#   계기 없이 "SessionStart" 만 적히는 경우까지 받는다. 그 밖의 글자는 종전대로 한 글자도 다르면 안 된다.
+WAKE_COMMANDS = ("Stop", "SessionStart", "SessionStart:startup", "SessionStart:resume", "SessionStart:clear", "SessionStart:compact")
+WAKE_WRAPS = tuple((WAKE_WRAP[0].replace('command "Stop": ', 'command "%s": ' % c), WAKE_WRAP[1]) for c in WAKE_COMMANDS)
+INPUT_PREFIXES = ("", STOP_FEEDBACK_PREFIX) + WAKE_WRAPS
 # ── 연결 직후 «상태 확인 턴»(회장님 지시 2026-12-12) ──
 # 대기 스크립트는 턴이 끝날 때(Stop) 시작된다. `/sessiontalk <코드>` 는 막는 입력이라 턴이 아니어서, 연결만 하고 말을 걸지 않은
 #   세션은 글을 받지 못했다(실사례 user·1ee1cdc0 — 연결 16:56 UTC 뒤 본체 조회 0건). → 연결 입력에 asyncRewake 훅(kick)을 하나 더 달아,
