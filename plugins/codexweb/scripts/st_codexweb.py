@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """세션톡 · ChatGPT 웹 Codex(chatgpt.com/codex 클라우드 작업) 연결 도구 — 에이전트가 셸에서 직접 부르는 명령.
 
-    python3 .sessiontalk/st_codexweb.py connect <연결 코드>     이 작업을 세션톡에 연결(코드는 1회용 · 화면에 찍지 않는다)
+    python3 .sessiontalk/st_codexweb.py connect <연결 코드> [<세션톡 주소>]   이 작업을 세션톡에 연결(코드는 1회용 · 화면에 찍지 않는다 ·
+                                                                     주소가 오면 그 서버로 붙고 다음부터 그 주소를 쓴다)
     python3 .sessiontalk/st_codexweb.py wait [--max-min N] [--resume | --auto]
                                                                세션톡 글이 올 때까지 막고 있다가 글·답 번호를 찍고 끝난다
                                                                (--auto = 예약 턴용: 대기가 이미 살아 있거나 꺼 둔 상태면 곧바로 끝난다)
@@ -29,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.2"
+TOOL_VERSION = "0.7.3"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -144,13 +145,14 @@ RELINK = ("세션톡 연결이 바뀌어(계정·주소 변경) 다시 연결해
 # ───────────── connect · status · leave ─────────────
 def cmd_connect(args):
     code = args[0].strip() if args else ""
+    url = args[1].strip() if len(args) > 1 else ""          # (0.7.3) 연결 줄에 함께 온 세션톡 주소
     _guard_state_dir()
     if code and not S.CODE_RE.match(code):
         out("세션톡 연결 실패: 연결 코드 형식이 아닙니다(stc_ 로 시작) — 세션톡 화면에서 다시 복사해 «%s» 로 보내 주세요"
             % CONNECT_WORDS)
         return 0
     key = _key(create=True)
-    res = S.run_command(ENGINE, key, code, os.getcwd(), capabilities=CAPS)
+    res = S.run_command(ENGINE, key, (code + " " + url).strip(), os.getcwd(), capabilities=CAPS)
     line = res.get("line") or "세션톡: 처리했습니다"
     sess = S.Session(ENGINE, key)
     if res.get("ok") and sess.active():
@@ -167,9 +169,9 @@ def cmd_connect(args):
     else:
         out(line)
         if res.get("code") == "code_invalid":           # (0.7.2) 다른 서버에 연결을 시도했을 때가 많다 — 어느 서버로 갔는지 알려 준다
-            host = urlsplit(S.load_config().get("base_url") or "").netloc or "(주소 없음)"
-            out("연결을 시도한 세션톡: %s — 연결 코드를 받은 세션톡 화면의 주소와 다르면, 그 화면의 «설치 스크립트» 줄"
-                "(SESSIONTALK_BASE_URL=… 이 들어 있음)을 다시 복사해 설치한 뒤 새 코드로 다시 연결하세요." % host)
+            host = urlsplit(url or S.load_config().get("base_url") or "").netloc or "(주소 없음)"
+            out("연결을 시도한 세션톡: %s — 연결 코드를 받은 세션톡 화면의 주소와 다르면, 그 화면의 연결 줄"
+                "(/sessiontalk <코드> <주소>)을 그대로 복사해 새 코드로 다시 연결하세요." % host)
     return 0
 
 

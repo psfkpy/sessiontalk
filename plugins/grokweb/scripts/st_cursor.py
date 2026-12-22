@@ -42,7 +42,7 @@ import sys
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 비교한다. 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.6.0"
+TOOL_VERSION = "0.6.1"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -244,7 +244,8 @@ def _take_pending():
         return None
     if time.time() - float(d.get("ts") or 0) > PENDING_MAX_AGE_S:
         return None
-    return d["code"]
+    url = d.get("base_url") if isinstance(d.get("base_url"), str) else ""   # (0.6.1) 한 줄 연결에 함께 온 세션톡 주소
+    return (d["code"] + " " + url).strip()
 
 
 def _pending_connect(ev, key):

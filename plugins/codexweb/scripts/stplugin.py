@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 SPEC_VERSION = "v0.5"
 ENGINES = ("claude", "codex", "grok")
 
@@ -509,7 +509,7 @@ ERR_TEXT = {
 # 플러그인은 연결 코드를 해시로만 적어 둔다 → 스스로 다시 보낼 수 없다. 사용자가 같은 코드를 다시 입력하면
 # 해시가 맞는 기록의 claim_id·다음 claim_seq 로 이어 간다(자동 복구가 아니다).
 RETRY_SAME_CODE = "연결을 마치려면 같은 연결 코드를 한 번 더 입력하세요(600초 안)"
-USAGE = "세션톡: 사용법 /sessiontalk [<연결 코드>|status|on|off|leave]"
+USAGE = "세션톡: 사용법 /sessiontalk [<연결 코드> [<세션톡 주소>]|status|on|off|leave]"
 
 
 def explain(resp, cfg=None):
@@ -1849,8 +1849,10 @@ def _init_session(sess, resp, cwd, now):
     return "locked" if out is None else out
 
 
-def connect(engine, key, code=None, cwd=None, now=None, capabilities=None):
-    """`/sessiontalk <코드>`(claim) 또는 토큰이 이미 있을 때의 `/sessiontalk`(POST /sessions). 반환 {ok, line, code}."""
+def connect(engine, key, code=None, cwd=None, now=None, capabilities=None, base_url=None):
+    """`/sessiontalk <코드> [<주소>]`(claim) 또는 토큰이 이미 있을 때의 `/sessiontalk`(POST /sessions). 반환 {ok, line, code}.
+    base_url(0.5.1): 연결 줄에 함께 온 세션톡 주소 — 그 주소로 claim 하고, 성공하면 config.json 의 base_url 로 저장한다
+    (이후 다른 프로세스·다른 셸에서도 그 주소. 토큰이 붙는 호출은 지금처럼 auth.json 에 묶인 주소로만 간다)."""
     now = time.time() if now is None else now
     try:
         sess = Session(engine, key)
@@ -1858,6 +1860,8 @@ def connect(engine, key, code=None, cwd=None, now=None, capabilities=None):
         return {"ok": False, "code": "bad_session", "line": "세션톡 연결 실패: " + ERR_TEXT["bad_session"]}
     ensure_config()
     cfg = load_config()
+    if base_url and code is not None:
+        cfg = dict(cfg, base_url=base_url)
     api = Api(cfg)
     cwd_name = os.path.basename(os.path.normpath(cwd)) if cwd else ""
     host, label = socket.gethostname(), _label(cwd, key)
@@ -1898,6 +1902,8 @@ def connect(engine, key, code=None, cwd=None, now=None, capabilities=None):
                         return {"ok": False, "code": "auth_write",
                                 "line": "세션톡 연결 실패: 토큰을 저장하지 못했습니다 — " + RETRY_SAME_CODE}
                     keep = {k: r[k] for k in ("limits", "poll") if isinstance(r.get(k), dict)}
+                    if base_url:
+                        keep["base_url"] = api.cfg_base      # 연결 줄의 주소로 붙었다 — 다음부터 이 주소(환경변수가 없을 때)
                     if keep:
                         save_config(**keep)
             if not r.get("ok") and r.get("code") == "token_revoked":
@@ -2033,6 +2039,25 @@ def leave(engine, key):
                 explain(r, cfg), "중계는 껐습니다." if off else "중계도 끄지 못했습니다(세션 파일 잠김).")}
 
 
+def clean_base_url(value):
+    """연결 줄에 함께 온 세션톡 주소 → 정돈한 주소(끝 빗금 없음) · 받을 수 없는 모양이면 None.
+    https 만 받는다(루프백 http 는 개발·시험용으로 허용). 조회·조각·사용자 정보가 붙은 주소는 받지 않는다."""
+    import urllib.parse
+    if not isinstance(value, str) or not value or len(value) > 300:
+        return None
+    try:
+        u = urllib.parse.urlsplit(value.strip())
+        u.port
+    except ValueError:
+        return None
+    loop = u.hostname in ("127.0.0.1", "localhost", "::1")
+    if not u.hostname or u.username or u.password or u.query or u.fragment:
+        return None
+    if u.scheme != "https" and not (u.scheme == "http" and loop):
+        return None
+    return value.strip().rstrip("/")
+
+
 def run_command(engine, key, args, cwd=None, capabilities=None):
     """규격 4절의 인자 한 줄을 해석해 실행한다. **모델을 거치지 않는** 진입점(엔진 훅·CLI 공용).
     인자는 셸을 거치지 않은 문자열이어야 한다(어댑터 책임). 반환 {ok, line, code}."""
@@ -2040,6 +2065,12 @@ def run_command(engine, key, args, cwd=None, capabilities=None):
     low = words[0].lower() if words else ""
     if len(words) == 2 and low == "mirror" and words[1].lower() in ("on", "off"):
         return set_mirror(engine, key, words[1].lower() == "on")
+    if len(words) == 2 and CODE_RE.match(words[0]):         # `/sessiontalk <코드> <세션톡 주소>` — 주소를 연결 줄에 함께(환경변수에 기대지 않는다)
+        base = clean_base_url(words[1])
+        if not base:
+            return {"ok": False, "code": "bad_base_url",
+                    "line": "세션톡 연결 실패: 세션톡 주소는 https://… 여야 합니다 — 세션톡 화면의 연결 줄을 그대로 복사해 주세요"}
+        return connect(engine, key, words[0], cwd, capabilities=capabilities, base_url=base)
     if len(words) > 1:
         return {"ok": False, "code": "usage", "line": USAGE}
     if low == "status":

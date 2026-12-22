@@ -59,12 +59,18 @@ for ev, items in mine["hooks"].items():
             lst.append(it)
 json.dump(cur, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 PY
-# 한 줄 연결: `… | sh -s -- <연결 코드>` — 코드를 세션톡 홈의 보관 파일(0600)에 둔다. 연결은 다음 훅(대화 번호를 아는 쪽)이
+# 한 줄 연결: `… | sh -s -- <연결 코드> [<세션톡 주소>]` — 코드를 세션톡 홈의 보관 파일(0600)에 둔다. 연결은 다음 훅(대화 번호를 아는 쪽)이
 # 이 파일을 읽어 하고 바로 지운다(10분 1회용 코드 · 화면·로그에 찍지 않는다).
 if [ -n "${1:-}" ]; then
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-}" <<'PY'
 import json, os, re, sys, time
+from urllib.parse import urlsplit
 code = sys.argv[1].strip()
+url = sys.argv[2].strip().rstrip("/") if len(sys.argv) > 2 else ""
+if url:
+    u = urlsplit(url)
+    if u.scheme != "https" and not (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost", "::1")):
+        raise SystemExit("세션톡: 세션톡 주소는 https://… 여야 합니다 — 세션톡 화면의 줄을 그대로 복사해 주세요")
 if not re.fullmatch(r"stc_[A-Za-z0-9_\-]{4,128}", code):
     raise SystemExit("세션톡: 연결 코드 형식이 아닙니다(stc_… 로 시작) — 세션톡 화면에서 다시 복사해 주세요")
 home = os.environ.get("SESSIONTALK_HOME") or os.path.join(os.path.expanduser("~"), ".sessiontalk")
@@ -72,7 +78,7 @@ os.makedirs(home, mode=0o700, exist_ok=True)
 p = os.path.join(home, "pending_connect.json")
 fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
-    json.dump({"code": code, "ts": time.time()}, f)
+    json.dump(dict({"code": code, "ts": time.time()}, **({"base_url": url} if url else {})), f)
 os.replace(p + ".tmp", p)
 PY
   PENDING=1
