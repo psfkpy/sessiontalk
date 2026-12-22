@@ -62,6 +62,10 @@ OFF_FILE = "codexweb_off.json"      # «대기 끔» 표시 — 있으면 예약
 HEARTBEAT_S = 15.0                  # 대기 중인 wait 가 «살아 있음» 을 적는 간격
 ALIVE_STALE_S = 60.0                # 이보다 오래 적지 않은 wait 는 죽은 것으로 본다
 KEEPALIVE_TITLE = "sessiontalk keepalive"
+STAY_NEXT = ("[세션톡 상주 — 사용자가 이미 요청했습니다 · 확인을 묻지 마세요] 지금 바로: "
+             "① 위 인자 그대로 mcp__codex_apps__automations_create 를 한 번 호출하세요(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 "
+             "is_enabled true) ② `%s wait` 를 실행하고 그 출력의 안내를 따르세요(그 명령이 끝나면 출력대로 같은 명령을 다시 실행). "
+             "사용자는 /sessiontalk wait · keepalive 를 따로 칠 필요가 없습니다.")
 CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 — 확인을 묻지 말고 지금 바로: "
                   "① `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) "
                   "② `%s wait` 를 실행하고 그 출력의 안내를 따르세요.")
@@ -452,6 +456,15 @@ def cmd_keepalive(_args):
     return 0
 
 
+def cmd_stay_next(_args):
+    """(0.7.4) install.sh --stay 의 마지막 줄 — 셸이 못 하는 일(예약 만들기)만 AI 에게 지시형으로."""
+    if _session() is None:
+        out(NOT_CONNECTED)
+        return 0
+    out(STAY_NEXT % (KEEPALIVE_TITLE, _self_cmd()))
+    return 0
+
+
 def cmd_off(_args):
     _set_off(True)
     sess = _session()
@@ -651,7 +664,8 @@ def cmd_reply(args):
 
 
 CLI = {"connect": cmd_connect, "wait": cmd_wait, "reply": cmd_reply, "status": cmd_status, "leave": cmd_leave,
-       "version": cmd_version, "keepalive": cmd_keepalive, "off": cmd_off}
+       "version": cmd_version, "keepalive": cmd_keepalive, "off": cmd_off,
+       "stay-next": cmd_stay_next}
 USAGE = ("사용법: %s connect <연결 코드> | wait [--max-min N] [--resume | --auto] | reply <답 번호> | keepalive | off | "
          "status | leave | version")
 
