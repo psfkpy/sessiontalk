@@ -31,6 +31,10 @@ what to type, always show the `/sessiontalk …` form.
 2. **Wait mode** — after a successful connect, or when the user says **`/sessiontalk wait`** or **«세션톡 대기 모드»**:
    - run `python3 .sessiontalk/st_codexweb.py wait` (when the user just typed `/sessiontalk wait` / «세션톡 대기 모드» themself, use
      `wait --resume` for that first wait only). Let the command run to the end; it blocks up to 10 minutes.
+   - **Run `wait` in the foreground and read its whole output before doing anything else.** Never run it in the background,
+     and never end your turn while it is running or before you have read what it printed. If your command tool returns early
+     with a running session, keep reading that session until the command exits. A message is only answered when you read
+     the block and run `reply` — a printed block that nobody reads stays unanswered.
    - If it prints a `===== 세션톡 글 =====` block: write a concise answer in the sender's language and send it with
      the `reply` heredoc shown in the block, exactly once. Then run `wait` again.
    - If it prints **«대기 시간 끝»**: run `wait` again immediately. If it also says the **daily** auto-answer cap was reached
@@ -61,6 +65,10 @@ what to type, always show the `/sessiontalk …` form.
      `python3 .sessiontalk/st_codexweb.py wait --auto`.
      · If it says the wait is alive (`대기 살아 있음`) or turned off (`꺼 둔 상태`): do nothing else; reply with that one line
        and end the turn (if it tells you to turn the automation off, do that first).
+     · If it prints «앞에서 답하지 않은 글을 다시 꺼냅니다», it is giving you the unanswered message first (an earlier turn
+       printed it but ended without `reply`): answer it once with the reply id shown in that block, then run `wait` again.
+       (The tool re-offers an unanswered message by itself every 10 minutes and gives up after a few rounds — you do not
+       need to track it; just answer what `wait` prints.)
      · Otherwise it is a normal wait: follow rule 2 (answer with `reply`, then run `wait` again — plain `wait`, never `--resume`
        in a scheduled turn) and keep waiting.
    - The automation is the owner's request made through this chat; do not delete it. Turning it off is `automations_update`

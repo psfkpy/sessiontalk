@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.5"
+TOOL_VERSION = "0.7.6"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -52,6 +52,18 @@ WAIT_DEFAULT_MIN = 10.0
 WAIT_MAX_MIN = 115.0
 REPLY_ID_RE = re.compile(r"^d[0-9a-f]{12}$")
 TIMEOUT_LINE = "대기 시간 끝 — 같은 명령을 다시 실행해 계속 기다리세요"
+# (0.7.5 · 과제 23) wait 는 «앞에서 끝까지» — 12-22 실측: wait 가 글을 찍은 뒤 Codex 가 그 출력을 거두지 않고 턴을 끝냈다
+# (확인 대기 1건 · 돌고 있는 대기 없음). 명령 도구가 먼저 돌아오거나 백그라운드로 두면 출력이 읽히지 않는다 → 모든 «wait 를 실행» 안내에 붙인다.
+FOREGROUND = ("이 명령은 앞에서 실행해 끝날 때까지 기다리고 출력을 끝까지 읽으세요 — 백그라운드로 돌리지 말고, 출력을 읽기 전에 턴을 끝내지 마세요"
+              "(명령 도구가 먼저 돌아와 실행 중인 세션을 주면 그 세션의 출력을 끝까지 읽어 오세요). "
+              "글이 나오면 reply 로 답한 뒤 곧바로 wait 를 다시 실행하세요.")
+WAIT_START = "세션톡 대기 중(최대 %g분 · 글이 오면 곧바로 끝남) — " + FOREGROUND
+REDELIVER = "[앞에서 답하지 않은 글을 다시 꺼냅니다 — 아래 블록의 답 번호로 한 번만 답하세요]"
+# (0.7.6 · 과제 23 «기계적 보장») 찍은 글의 임대 — 이 시간 안에 reply 가 없으면 다음 wait(예약 턴 포함)가 그 글을 «다시 낼 글» 로 되돌려
+# 새 회차로 다시 찍는다(공통 부품 requeue_stale · 6A P-1 그대로). 회차가 offer_max(3)에 닿으면 본체에 ack failed(unconfirmed) —
+# 본체는 실패 3회(FAIL_MAX)까지 다시 주고, 그 뒤 화면에 «답하지 못함». 10분 = 같은 채팅 예약 간격(KEEPALIVE_EVERY_MIN):
+# AI 가 한 번 놓쳐도 다음 예약 턴이 기계적으로 그 글을 다시 꺼낸다. 「AI 가 답을 쓰는 중」 은 알 길이 없어(훅 없음) 시간으로만 판정한다.
+REOFFER_S = 10 * 60.0
 # 사용자에게 보이는 명령은 /sessiontalk 한 벌(Claude Code·Grok 웹과 같다). 옛 말(«세션톡 연결 <코드>»·«세션톡 대기 모드»·«세션톡 대기 끝»)은
 # AGENTS.md 가 같은 뜻으로 받아 준다 — 안내 문구에는 /sessiontalk 꼴만 쓴다.
 CONNECT_WORDS = "/sessiontalk <코드>"
@@ -65,10 +77,10 @@ KEEPALIVE_TITLE = "sessiontalk keepalive"
 STAY_NEXT = ("[세션톡 상주 — 사용자가 이미 요청했습니다 · 확인을 묻지 마세요] 지금 바로: "
              "① 위 인자 그대로 mcp__codex_apps__automations_create 를 한 번 호출하세요(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 "
              "is_enabled true) ② `%s wait` 를 실행하고 그 출력의 안내를 따르세요(그 명령이 끝나면 출력대로 같은 명령을 다시 실행). "
-             "사용자는 /sessiontalk wait · keepalive 를 따로 칠 필요가 없습니다.")
+             "사용자는 /sessiontalk wait · keepalive 를 따로 칠 필요가 없습니다. " + FOREGROUND)
 CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 — 확인을 묻지 말고 지금 바로: "
                   "① `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) "
-                  "② `%s wait` 를 실행하고 그 출력의 안내를 따르세요.")
+                  "② `%s wait` 를 실행하고 그 출력의 안내를 따르세요. " + FOREGROUND)
 KEEPALIVE_EVERY_MIN = 10            # 웹 Codex 예약의 최소 간격(실측: 10분 미만은 받지 않는다)
 # ── 상주 재기동(0.7.1 · 회장님 지시 2026-12-19 «맥스 시간이 끝나면 다시 켜서 24시간 상주») ──
 # 상주가 끝나는 지점과 이 판의 재기동 규칙(전부 출력 줄 + AGENTS.md 규칙 · 종료 코드는 0 그대로 — 0 아닌 값은 에이전트가 «실패» 로 읽고 되풀이한다):
@@ -285,7 +297,7 @@ def _message_block(sess, did):
         "%s reply %s <<'ST_REPLY_END'" % (cmd, did),
         "(여기에 답)",
         "ST_REPLY_END",
-        "2) 보낸 뒤 바로 다시 기다리세요: %s wait" % cmd,
+        "2) 보낸 뒤 바로 다시 기다리세요: %s wait — 앞에서 실행해 끝날 때까지 기다려 출력을 읽으세요(백그라운드 금지)" % cmd,
         "사용자가 «%s» 라고 하기 전에는 스스로 턴을 끝내지 마세요." % WAIT_OFF_WORDS,
         "===== 끝 ====="])
 
@@ -499,7 +511,12 @@ def cmd_wait(args, sleep=time.sleep):
         if _is_off():
             out(AUTO_OFF)
             return 0
-        if wait_alive(sess):
+        # (0.7.5 · 과제 23) 답하지 않은 글(찍었지만 reply 가 없어 수신 확인 전)이 있으면 «살아 있는 대기» 가 보여도 이 예약 턴이 이어받아
+        # 그 글을 먼저 다시 찍는다. 그 대기는 이미 글을 찍고 끝났거나(출력이 읽히지 않음) 아무도 읽지 않는 자리에 남은 것이다 —
+        # 대기는 글을 찍는 순간 끝나므로, 답 안 한 글이 남아 있는데 대기가 돈다는 것은 앞 턴이 그 출력을 거두지 못했다는 뜻이다.
+        if _open_delivery(st):
+            sess.log("cw_auto_redeliver", delivery=_open_delivery(st))
+        elif wait_alive(sess):
             sess.log("cw_auto_skip")
             _ka_mark(check_at=time.time())   # 예약 턴이 왔다 = 예약이 살아 있다
             out(AUTO_ALIVE)
@@ -528,6 +545,7 @@ def cmd_wait(args, sleep=time.sleep):
         pass
     deadline = time.time() + max_min * 60.0
     daily_capped = False
+    print(WAIT_START % max_min, flush=True)
     while True:
         st = sess.state() or {}
         if not st.get("tag") or not st.get("enabled"):
@@ -545,7 +563,14 @@ def cmd_wait(args, sleep=time.sleep):
         if time.time() - beat_at >= HEARTBEAT_S:
             beat_at = time.time()
             _beat(sess, nonce)
+        if _open_delivery(st):
+            # 임대가 끝난(REOFFER_S) 답 없는 글 → 다시 낼 글로(회차 +1) · 상한이면 본체에 실패 알림. 그 밖에는 같은 번호로 다시 찍는다.
+            r = S.requeue_stale(sess, dict(cfg, offer_timeout_s=REOFFER_S, busy_stale_s=0))
+            if r:
+                sess.log("cw_reoffer", result=r)
+                st = sess.state() or {}
         did = _open_delivery(st)
+        again = bool(did)
         if not did:
             try:
                 S.sync(sess, cfg, api, time.time() + float(cfg.get("stop_budget_s", 8.0)), fetch=True)
@@ -574,14 +599,18 @@ def cmd_wait(args, sleep=time.sleep):
         if did:
             block = _message_block(sess, did)
             if block:
-                sess.log("cw_wait_offer", delivery=did)
+                att = int(((sess.state() or {}).get("deliveries") or {}).get(did, {}).get("attempt") or 1)
+                again = again or att > 1            # 임대가 끝나 새 회차로 다시 낸 글도 «다시 꺼냄»
+                sess.log("cw_wait_offer", delivery=did, again=again, attempt=att)
+                if again:
+                    print(REDELIVER)
                 print(block)        # 본문은 _message_block 이 이미 가렸다
                 # 답을 쓰는 동안(수 분)에도 예약 턴이 «대기 살아 있음» 으로 보게 기록을 새로 적어 둔다 — 답 뒤 곧 wait 를 다시 돈다
                 _beat(sess, nonce)
                 return 0
         left = deadline - time.time()
         if left <= 0:
-            out(TIMEOUT_LINE)
+            out(TIMEOUT_LINE + " — " + FOREGROUND)
             if daily_capped:
                 out(DAILY_NOTE % int(cfg.get("daily_max", 100)))
             now = time.time()
@@ -659,7 +688,7 @@ def cmd_reply(args):
             pass
         left = len(S.outbox_pending(sess))
         out("보냄" + (" (너무 길어 뒷부분은 잘렸습니다)" if cut else "") +
-            (" — 망이 느려 일부는 다음 대기 중에 마저 올립니다" if left else "") + " · 다시 기다리세요: %s" % again)
+            (" — 망이 느려 일부는 다음 대기 중에 마저 올립니다" if left else "") + " · 다시 기다리세요: %s — %s" % (again, FOREGROUND))
     return 0
 
 
