@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.6"
+TOOL_VERSION = "0.7.7"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -401,6 +401,8 @@ AUTOMATION_CHECK = ("예약 점검(약 %d분마다 한 번): 이 채팅에 예�
                     "찍는 인자로 mcp__codex_apps__automations_create 를 한 번 부르고, 꺼져 있으면 automations_update 로 켜세요(is_enabled true). "
                     "있고 켜져 있으면 아무것도 하지 않습니다. 예약은 턴이 끝난 뒤 이 채팅을 다시 여는 유일한 수단이고 만료가 있는지 확인되지 않아 "
                     "대기가 도는 동안 미리 살려 둡니다. 그런 뒤 곧바로 wait 를 다시 실행하세요.")
+CONSECUTIVE_NOTE = ("연속 자동 답 상한(%d)에 닿아 받은 글을 잠시 꺼내지 않습니다(옛 공통 부품) — 예약은 그대로 두고, 턴을 끝내지 말고 "
+                    "같은 명령으로 계속 기다리세요.")
 DAILY_NOTE = ("하루 자동 답 상한(%d)에 닿아 받은 글은 UTC 날짜가 바뀐 뒤부터 꺼냅니다 — 예약은 그대로 두고, 턴을 끝내지 말고 "
               "같은 명령으로 계속 기다리세요.")
 
@@ -581,21 +583,18 @@ def cmd_wait(args, sleep=time.sleep):
                 return 0
             d = S.offer_next(sess, cfg, "wait")
             did = d.get("delivery_id") if d.get("text") else None
-            if not did and d.get("capped") == "daily":
-                # (0.7.1) 하루 상한은 UTC 날짜가 바뀌면 저절로 풀린다 — 멈추지 않고(예약도 끄지 않고) 글을 꺼내지 않은 채 계속 기다린다
-                if not daily_capped:
-                    daily_capped = True
-                    sess.log("cw_capped", kind="daily", waiting=True)
-                    _ka_mark(bump="daily_waits")
+            if not did and d.get("capped"):
+                # (0.7.1) 하루 상한은 UTC 날짜가 바뀌면 저절로 풀린다 — 멈추지 않고(예약도 끄지 않고) 글을 꺼내지 않은 채 계속 기다린다.
+                # (0.7.7) 공통 부품 0.5.2 부터 자동 답 상한이 없다(회장님 결정 12-22) — 이 갈래는 옛 공통 부품일 때만 온다. 그때도 대기를
+                #   멈추거나 예약을 끄지 않는다(전에는 연속 상한에서 대기를 멈추고 예약까지 끄게 해 사람이 없는 상주가 8턴 뒤 끝났다).
+                if daily_capped != d["capped"]:
+                    daily_capped = d["capped"]
+                    sess.log("cw_capped", kind=d["capped"], waiting=True)
+                    _ka_mark(bump="daily_waits" if d["capped"] == "daily" else "cap_waits")
                     try:
-                        S.notify_status(sess, api, "waiting", reason="cap_daily")
+                        S.notify_status(sess, api, "waiting", reason="cap_" + d["capped"])
                     except Exception:
                         pass
-            elif not did and d.get("capped"):
-                sess.log("cw_capped", kind=d.get("capped"))
-                out(_cap_line(d["capped"], cfg) + (AUTO_DISABLE if auto else ""))
-                _release_owner(sess, nonce)
-                return 0
         if did:
             block = _message_block(sess, did)
             if block:
@@ -611,8 +610,10 @@ def cmd_wait(args, sleep=time.sleep):
         left = deadline - time.time()
         if left <= 0:
             out(TIMEOUT_LINE + " — " + FOREGROUND)
-            if daily_capped:
+            if daily_capped == "daily":
                 out(DAILY_NOTE % int(cfg.get("daily_max", 100)))
+            elif daily_capped:
+                out(CONSECUTIVE_NOTE % int(cfg.get("consecutive_max", 8)))
             now = time.time()
             if now - float(_ka_rec().get("check_at") or 0) >= AUTOMATION_CHECK_S:
                 _ka_mark(bump="checks", check_at=now)

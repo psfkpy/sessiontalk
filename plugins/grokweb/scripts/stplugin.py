@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 SPEC_VERSION = "v0.5"
 ENGINES = ("claude", "codex", "grok")
 
@@ -39,8 +39,9 @@ DEFAULTS = {
     "version": 1,
     "base_url": "",
     "mirror": False,            # 6-2: 기본 off(세션톡에서 온 글의 답만 올린다)
-    "consecutive_max": 8,       # 6-5
-    "daily_max": 100,           # 6-5
+    # (0.5.2 · 회장님 결정 12-22 16:33 «자동 답 상한 없음 — AI 끼리 작업하든 뭐하든 제한 없음») 연속(consecutive_max 8)·하루(daily_max 100)
+    # 자동 답 상한을 없앴다. 사람 입력 없는 상주가 8턴 뒤 멈췄다(8889 그록_플러그인1 실사례). 같은 글에 두 번 답하지 않는 중복 방지
+    # (답 번호 · 이미 끝난 글 판정 · 전달 3단계)는 상한이 아니라 그대로다. 계수(consecutive·daily)는 상태 표시용으로만 센다.
     "wait_s": 25,               # 긴 대기(서버 poll.wait_s 와 작은 쪽)
     "http_timeout_s": 4.0,      # 짧은 호출 하나의 제한
     "stop_budget_s": 8.0,       # 턴 종료 훅 전체 예산
@@ -1027,13 +1028,8 @@ def _day(now):
 
 
 def caps_check(st, cfg, now=None):
-    """상한에 닿았으면 'consecutive' | 'daily', 아니면 None."""
-    now = time.time() if now is None else now
-    daily = int(st.get("daily") or 0) if st.get("day") == _day(now) else 0
-    if int(st.get("consecutive") or 0) >= int(cfg.get("consecutive_max", 8)):
-        return "consecutive"
-    if daily >= int(cfg.get("daily_max", 100)):
-        return "daily"
+    """(0.5.2) 자동 답 상한 없음(회장님 결정 12-22) — 늘 None. 예전 설정 파일에 consecutive_max·daily_max 가 남아 있어도 쓰지 않는다.
+    부르는 곳(대기·턴 끝)의 «capped» 갈래는 이제 지나가지 않는다(남은 판의 엔진 어댑터와 호환하려고 함수와 반환 꼴은 둔다)."""
     return None
 
 
@@ -1044,6 +1040,8 @@ def caps_bump(st, now=None):
         st["daily"] = 0
     st["daily"] = int(st.get("daily") or 0) + 1
     st["consecutive"] = int(st.get("consecutive") or 0) + 1
+    st["auto_at"] = now                 # (0.5.2) 마지막 자동 턴 시각(상태 표시용)
+
 
 
 def cap_message(kind, cfg, pending):

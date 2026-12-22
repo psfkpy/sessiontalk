@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sessiontalk-codex",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Sessiontalk Codex prototype: common transport with native turn receipt checks; opt-in wait mode receives while idle inside the Stop hook; idle queue disabled.",
   "extensions": {
     "com.openai": {

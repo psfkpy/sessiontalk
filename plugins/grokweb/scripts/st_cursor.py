@@ -40,9 +40,10 @@ import random
 import re
 import sys
 import time
+from urllib.parse import urlsplit
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 비교한다. 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.6.1"
+TOOL_VERSION = "0.6.2"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -186,7 +187,10 @@ def on_prompt(ev, key):
     words = args.split()
     if words and words[0].lower() == "wait" and len(words) <= 2 and words[1:] in ([], ["on"], ["off"]):
         return _wait_switch(key, "off" if words[1:] == ["off"] else "on", prompt)
-    is_code = len(words) == 1 and words[0].lower() not in NON_CODE_WORDS
+    # (0.6.2) «/sessiontalk <코드> <주소>»(공통 부품 0.5.1 연결 줄)도 연결 — 전에는 한 낱말만 코드로 봐 주소가 붙으면 연결은 되고
+    #   대기 모드(타이머)에 들어가지 않았다(저장소 방식 A5 의 매번 줄이 이 꼴).
+    is_code = (len(words) == 1 or (len(words) == 2 and re.match(r"https?://", words[1]) is not None)) \
+        and words[0].lower() not in NON_CODE_WORDS
     try:
         if words and words[0].lower() == "keepalive":
             res = keepalive_command(key, words[1:])
@@ -782,6 +786,11 @@ def cmd_wait(args, sleep=time.sleep):
                 pass
             d = S.offer_next(sess, cfg, "wait") if S.binding_ok(sess) else {}
             did = d.get("delivery_id") if d.get("text") else None
+            if d.get("capped") and d.get("capped") != capped:
+                try:                    # (0.6.2) 화면에 «자동 답 상한 — 멈춤» 이 보이게 본체에 사유를 알린다
+                    S.notify_status(sess, api, "waiting", reason="cap_" + d["capped"])
+                except Exception:
+                    pass
             capped = d.get("capped") or capped
         if did:
             block = _message_block(sess, did)
@@ -792,8 +801,8 @@ def cmd_wait(args, sleep=time.sleep):
         left = deadline - time.time()
         if left <= 0:
             if capped:
-                print("세션톡 자동 답 상한(%s)에 닿아 받은 글을 더 꺼내지 않았습니다 — 사용자가 이 창에 아무 글이나 입력하면 이어집니다. "
-                      "%s" % ("하루" if capped == "daily" else "연속", TIMEOUT_LINE))
+                print("세션톡 자동 답 상한(%s)에 닿아 받은 글을 아직 꺼내지 않았습니다(옛 공통 부품) — %s"
+                      % ("하루" if capped == "daily" else "연속", TIMEOUT_LINE))
             else:
                 print(TIMEOUT_LINE)
             return 0
@@ -874,7 +883,29 @@ def cmd_reply(args):
     return 0
 
 
-CLI = {"wait": cmd_wait, "reply": cmd_reply, "update": cmd_update}
+def cmd_status(_args):
+    """(0.6.2) 사람이 읽는 상태 — 도구 판 · 연결할 서버 · 연결(대화 번호 끝 · 세션 이름) · 대기 모드 · 자동 답 상한 계수.
+    전에는 status 가 CLI 명령이 아니어서 훅 경로로 떨어져 «{}» 만 찍었다(12-22 그록_플러그인1 실측)."""
+    cfg = S.load_config()
+    lines = ["세션톡 도구 판 %s" % TOOL_VERSION,
+             "연결할 서버: %s" % (urlsplit(str(cfg.get("base_url") or "")).netloc or "(없음)")
+             + (" · 경로 %s" % urlsplit(str(cfg.get("base_url") or "")).path if cfg.get("base_url") else "")]
+    sess, why = _cli_session()
+    if sess is None:
+        lines.append("연결: 없음" + (" — 보관된 연결 코드가 있어 다음 대화에서 연결합니다" if why == "pending" else
+                                     " — 세션톡 화면에서 연결 코드를 받아 /sessiontalk <코드> 를 입력하세요"))
+    else:
+        st = sess.state() or {}
+        day_n = int(st.get("daily") or 0) if st.get("day") == time.strftime("%Y-%m-%d", time.gmtime()) else 0
+        lines.append("연결: 됨 · 대화 %s · 세션 %s" % (sess.key[-6:], S._clean(st.get("label") or st.get("tag") or "?", 40)))
+        lines.append("대기 모드: %s · 타이머 이름 %s(subscribe_timer 목록에서 살아 있는지 보세요)"
+                     % ("끔(%s 로 켬)" % WAIT_ON_CMD if st.get("gw_wait") == "off" else "켬", WAIT_TIMER))
+        lines.append("자동 답: 상한 없음(공통 부품 %s) · 오늘 %d건 · 사람 입력 없이 연속 %d건" % (S.VERSION, day_n, int(st.get("consecutive") or 0)))
+    print("\n".join(lines))
+    return 0
+
+
+CLI = {"wait": cmd_wait, "reply": cmd_reply, "update": cmd_update, "status": cmd_status}
 
 
 def main(argv):
