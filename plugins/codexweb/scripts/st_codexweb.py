@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.4"
+TOOL_VERSION = "0.7.5"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -457,7 +457,7 @@ def cmd_keepalive(_args):
 
 
 def cmd_stay_next(_args):
-    """(0.7.4) install.sh --stay 의 마지막 줄 — 셸이 못 하는 일(예약 만들기)만 AI 에게 지시형으로."""
+    """(0.7.5) install.sh --stay 의 마지막 줄 — 셸이 못 하는 일(예약 만들기)만 AI 에게 지시형으로."""
     if _session() is None:
         out(NOT_CONNECTED)
         return 0

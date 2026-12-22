@@ -7,7 +7,7 @@
 #   환경변수는 뒤의 에이전트 셸에 남지 않으므로, 저장해 두지 않으면 /sessiontalk 가 꾸러미 기본 주소(defaults.json)로 간다.
 #   그 뒤 사용자는 작업에 /sessiontalk <연결 코드> 만 보낸다.
 #   curl -fsSL …/install.sh | sh -s -- <연결 코드> [<세션톡 주소>] [--stay]   설치 뒤 바로 연결(작업 안에서 직접 실행할 때만 — 설치 스크립트에는 코드를 넣지 않는다)
-#     --stay(0.7.4 · 또는 SESSIONTALK_STAY=1): 연결에 성공하면 상주 준비까지 — 같은 채팅 예약 인자(keepalive)를 찍고, AI 가 할 일
+#     --stay(0.7.5 · 또는 SESSIONTALK_STAY=1): 연결에 성공하면 상주 준비까지 — 같은 채팅 예약 인자(keepalive)를 찍고, AI 가 할 일
 #     (예약 만들기 한 번 → wait)을 지시형으로 찍는다. 예약 만들기(automations_create)는 셸로 부를 수 없어 AI 몫이다.
 # 하는 일:
 #   ① .sessiontalk/ 에 도구(st_codexweb.py · stplugin.py · defaults.json · AGENTS.section.md)를 받는다 — 받은 파일을 검사(비지 않음·
@@ -22,7 +22,7 @@
 #   SESSIONTALK_KEEP=1 이면 ②③의 숨김을 하지 않는다(파일을 저장소에 커밋해 두는 옛 «저장소 방식»).
 # 비밀값을 출력하지 않는다.
 set -e
-# 인자: <코드> [<주소>] [--stay] — 순서대로 받고 --stay 는 어디에 있어도 된다(0.7.4)
+# 인자: <코드> [<주소>] [--stay] — 순서대로 받고 --stay 는 어디에 있어도 된다(0.7.5)
 CODE=""
 URL=""
 STAY="${SESSIONTALK_STAY:-}"
