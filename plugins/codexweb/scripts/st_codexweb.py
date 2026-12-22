@@ -25,10 +25,11 @@ import os
 import random
 import re
 import sys
+from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.1"
+TOOL_VERSION = "0.7.2"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -165,6 +166,10 @@ def cmd_connect(args):
             % (WAIT_OFF_WORDS, WAIT_ON_WORDS))
     else:
         out(line)
+        if res.get("code") == "code_invalid":           # (0.7.2) 다른 서버에 연결을 시도했을 때가 많다 — 어느 서버로 갔는지 알려 준다
+            host = urlsplit(S.load_config().get("base_url") or "").netloc or "(주소 없음)"
+            out("연결을 시도한 세션톡: %s — 연결 코드를 받은 세션톡 화면의 주소와 다르면, 그 화면의 «설치 스크립트» 줄"
+                "(SESSIONTALK_BASE_URL=… 이 들어 있음)을 다시 복사해 설치한 뒤 새 코드로 다시 연결하세요." % host)
     return 0
 
 
@@ -197,11 +202,11 @@ def remote_version(timeout=VERSION_CHECK_S):
 
 
 def version_line():
-    """«도구 판 X» + (새 판이 있으면) 안내 한 줄. 새 작업은 설정 스크립트가 늘 최신을 깔므로 보통은 아무 말도 덧붙지 않는다."""
+    """«도구 판 X» + (새 판이 있으면) 안내 한 줄. 새 작업은 설치 스크립트가 늘 최신을 깔므로 보통은 아무 말도 덧붙지 않는다."""
     line = "세션톡 도구 판 %s" % TOOL_VERSION
     rv = remote_version()
     if rv and _vtuple(rv) > _vtuple(TOOL_VERSION):
-        line += (" — 새 판 %s 이 있습니다: 새 작업을 열면 설정 스크립트가 새 판을 깝니다"
+        line += (" — 새 판 %s 이 있습니다: 새 작업을 열면 설치 스크립트가 새 판을 깝니다"
                  "(지금 바꾸려면 설치 한 줄을 다시 실행)" % rv)
     return line
 
