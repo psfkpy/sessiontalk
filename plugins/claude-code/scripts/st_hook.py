@@ -109,6 +109,11 @@ KEEPALIVE_MAX_H = 168.0     # 7일 — (0.6.9) 자동 연장이 생긴 뒤로는
 #   연장하지 않는 경우: off(id 지움) · once 로 켬 · 연결 해제(off/leave = tag·enabled 없음) · needs_relink · 세션 끝(ended).
 #   `keepalive on [시간] once` = 한 번만(종전 동작) — 쓰는 양을 정해 두고 싶은 사람(예: 밤새 한 번만)을 위한 선택지.
 KEEPALIVE_ONCE_WORD = "once"
+# ── 연결 = 곧바로 상주(0.6.12 · 과제 24 · 회장님 12-22 «가이드대로 복사·붙여넣기 하면 그대로 24시간 상주») ──
+# 전에는 깨어 있기가 기본 꺼짐이라, 연결만 한 클라우드 세션은 마지막 턴 뒤 4~5분이면 VM 이 멈춰(위 12-12 실측) 글을 받지 못했다.
+# → 새로 연결되면 깨어 있기를 기본값(KEEPALIVE_DEFAULT_H 24시간 · 자동 연장)으로 함께 켜고, 연결 상태 확인 턴(kick)에 대기 작업 띄우기를
+#   함께 싣는다(그 턴의 Stop 이 놓치면 기존 재무장 경로가 다시 띄우게 한다). 쓰는 양: 약 2시간(KEEPALIVE_HOLD_S)마다 메인 한 턴.
+# 끄기: /sessiontalk keepalive off(그 세션) · 설정 keepalive_on_connect=false(이 컴퓨터의 새 연결 전부 — 종전 동작).
 
 
 def _event():
@@ -168,6 +173,12 @@ def _run_command_once(sid, args, cwd):
             res = S.run_command(ENGINE, sid, args, cwd, capabilities=_capabilities(S.load_config()))
         line = _no_code(S.scrub(res.get("line") or ""), args)
         tag1 = _active_tag(sid)
+        if (tag1 and tag1 != tag0 and not (words and words[0].lower() in NON_CONNECT)
+                and S.load_config().get("keepalive_on_connect", True) is not False):
+            ka = keepalive_command(sid, ["on"])          # 연결 = 곧바로 상주(0.6.12) — 기본 24시간 · 자동 연장
+            if ka.get("ok") and ka.get("ka_id"):
+                res = dict(res, ka_id=ka["ka_id"], ka_until=ka["ka_until"])
+                line += " · 깨어 있기 켬(쉬는 동안에도 받기 · %g시간씩 자동 연장 · 끄기: /sessiontalk keepalive off)" % KEEPALIVE_DEFAULT_H
         # new = 이 입력이 «연결 안 됨 → 연결됨» 으로 바꿨다(kick 이 상태 확인 턴을 일으킬지의 유일한 근거 — 실행한 쪽이 적는다.
         #   kick 이 스스로 «전/후» 를 재면 본체가 빠를 때 이미 연결된 뒤를 «전» 으로 읽어 놓친다 · 2026-12-12 실측 경합)
         rec = {"h": digest, "ts": time.time(), "line": line, "new": bool(tag1) and tag1 != tag0,
@@ -515,8 +526,17 @@ def mode_kick(ev, sleep=time.sleep, wait_s=None):
         sleep(0.5)
     if not line or not new or not _active_tag(sid):
         return 0
-    sys.stderr.write("[세션톡 연결 상태] %s\n세션톡에 방금 연결됐습니다. 사용자에게 위 연결 상태를 한두 줄로 알려 주세요"
-                     "(이제 세션톡에서 온 글을 이 세션이 자동으로 받습니다). 다른 작업은 하지 마세요.\n" % line)
+    ka = str(last.get("ka") or "")
+    if re.fullmatch(r"[0-9a-f]{8}", ka):
+        # (0.6.12) 연결과 함께 켠 깨어 있기 — 같은 턴에서 대기 작업을 띄운다(사용자가 연결한 것 = 상주 요청 · 되묻지 않음)
+        sys.stderr.write("[세션톡 연결 상태] %s\n세션톡에 방금 연결됐고 깨어 있기(24시간 상주)도 함께 켜졌습니다 — 사용자가 연결한 것이 곧 상주 요청이니 "
+                         "다시 확인을 묻지 마세요. 지금 할 일 두 가지만:\n① %s② 띄운 뒤 사용자에게 위 연결 상태를 한두 줄로 알리고 끝내세요"
+                         "(이제 세션톡 글을 쉬는 동안에도 자동으로 받습니다 · 끄기: /sessiontalk keepalive off). 다른 작업은 하지 마세요.\n"
+                         "나중에 그 작업이 «REARM» 으로 끝났다는 알림이 오면 같은 명령을 같은 방법으로 다시 띄우고 다른 말 없이 턴을 끝내세요.\n"
+                         % (line, _hold_how(sid, ka)))
+    else:
+        sys.stderr.write("[세션톡 연결 상태] %s\n세션톡에 방금 연결됐습니다. 사용자에게 위 연결 상태를 한두 줄로 알려 주세요"
+                         "(이제 세션톡에서 온 글을 이 세션이 자동으로 받습니다). 다른 작업은 하지 마세요.\n" % line)
     sys.stderr.flush()
     return 2
 
