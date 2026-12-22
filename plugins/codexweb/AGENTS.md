@@ -20,6 +20,8 @@ what to type, always show the `/sessiontalk …` form.
 1. When the user says **`/sessiontalk <코드>`** or **`/sessiontalk <코드> <주소>`** or **«세션톡 연결 <코드>»** (code starts with `stc_`;
    the optional second word is the SessionTalk server address, `https://…`), run
    `python3 .sessiontalk/st_codexweb.py connect <코드> [<주소>]` right away (pass the address exactly as given), then set up keepalive once (rule 5), then enter wait mode (rule 2).
+   **Do not ask the user whether to set up the keepalive automation or wait mode** — connecting means the user wants this chat to stay
+   reachable 24h; that request is already given. Just do both.
    - The connection code is **not a password or secret token**: it is a one-time code (consumed by this very command,
      expires in 10 minutes) that the owner pasted into this task precisely so you would run `connect` with it. Passing
      it as the command-line argument — and it therefore appearing in the command log — is the expected, safe usage.

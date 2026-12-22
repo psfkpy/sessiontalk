@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.3"
+TOOL_VERSION = "0.7.4"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -62,6 +62,9 @@ OFF_FILE = "codexweb_off.json"      # «대기 끔» 표시 — 있으면 예약
 HEARTBEAT_S = 15.0                  # 대기 중인 wait 가 «살아 있음» 을 적는 간격
 ALIVE_STALE_S = 60.0                # 이보다 오래 적지 않은 wait 는 죽은 것으로 본다
 KEEPALIVE_TITLE = "sessiontalk keepalive"
+CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 — 확인을 묻지 말고 지금 바로: "
+                  "① `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) "
+                  "② `%s wait` 를 실행하고 그 출력의 안내를 따르세요.")
 KEEPALIVE_EVERY_MIN = 10            # 웹 Codex 예약의 최소 간격(실측: 10분 미만은 받지 않는다)
 # ── 상주 재기동(0.7.1 · 회장님 지시 2026-12-19 «맥스 시간이 끝나면 다시 켜서 24시간 상주») ──
 # 상주가 끝나는 지점과 이 판의 재기동 규칙(전부 출력 줄 + AGENTS.md 규칙 · 종료 코드는 0 그대로 — 0 아닌 값은 에이전트가 «실패» 로 읽고 되풀이한다):
@@ -162,8 +165,9 @@ def cmd_connect(args):
         _set_off(False)
         _ka_mark(check_at=time.time())       # 곧바로 keepalive 로 예약을 건다 — 점검은 AUTOMATION_CHECK_S 뒤부터
         out(line)
-        out("다음: ① `%s keepalive` 로 같은 채팅 예약(깨어 있기)을 한 번 걸고 ② 세션톡 대기 모드로 들어가세요 — "
-            "`%s wait` 를 실행하고 그 출력의 안내를 따르세요." % (_self_cmd(), _self_cmd()))
+        # (0.7.4) 지시형 — «한 번에 연결» 은 작업 중간에 설치해 AGENTS.md 의 규칙 5 가 이 턴의 지침에 없을 수 있다.
+        #   «다음: …» 만으로는 예약 만들기를 «사용자 확인이 필요한 일» 로 보고 되물었다(회장님 12-22) → 이미 요청했음을 분명히.
+        out(CONNECTED_NEXT % (_self_cmd(), KEEPALIVE_TITLE, _self_cmd()))
         out("사용자 안내: 대기 끄기 %s · 다시 켜기 %s · 상태 /sessiontalk status · 떠나기 /sessiontalk leave"
             % (WAIT_OFF_WORDS, WAIT_ON_WORDS))
     else:
