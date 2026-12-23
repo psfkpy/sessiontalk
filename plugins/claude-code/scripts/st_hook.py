@@ -862,8 +862,18 @@ def _where(exc):
         return ""
 
 
+def under_grok(env=None):
+    """(0.6.16 · 12-23 PM 실측) Grok CLI(Grok Build)는 ~/.claude 의 Claude Code 플러그인도 읽어 이 훅을 Grok 세션에서 돌린다 — 그러면
+    Grok 플러그인(sessiontalk-grok)과 같은 세션을 두 번 등록·처리하게 된다. Grok 은 모든 훅 프로세스에 GROK_HOOK_EVENT·GROK_SESSION_ID 를
+    준다(공식 문서 docs.grok.com/build/features/hooks) — 그 값이 있으면 이 Claude 플러그인 훅은 아무것도 하지 않는다(Grok 쪽은 Grok 플러그인이 맡는다)."""
+    env = os.environ if env is None else env
+    return bool(env.get("GROK_HOOK_EVENT") or env.get("GROK_SESSION_ID"))
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
+    if under_grok() and mode not in ("keepalive-hold", "keepalive-beat"):
+        return 0                            # Grok 안 — 출력 없이 끝(Grok 플러그인이 처리)
     if mode == "keepalive-hold":            # 훅이 아니라 메인 세션의 백그라운드 Bash 가 부른다(입력은 인자 · stdin 없음)
         try:
             return keepalive_hold(list(argv[2:4]))

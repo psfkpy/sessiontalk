@@ -32,11 +32,16 @@ WAIT_OFF_PROMPTS = ("세션톡 대기 끝", "세션톡 대기 모드 끝", "세�
 WAIT_STOP_TIMEOUT_S = 600     # hooks.json 의 Stop timeout 과 같아야 한다(시험이 대조)
 WAIT_BUDGET_S = 570.0         # 한 번의 Stop 훅에서 기다리는 최대 시간(훅 시작부터) — 제한 시간보다 짧게
 WAIT_POLL_S = 2.0             # 본체 조회 간격
-WAIT_RENEW_MAX = 144          # 이어가기 최대 횟수(≈24시간) — 넘으면 대기 모드를 스스로 끈다
+WAIT_RENEW_MAX = 144          # 이어가기 한 주기(≈24시간) — (0.2.5) 넘으면 끄지 않고 계수를 0 으로 되돌려 이어간다(끌 때까지 자동 연장 · Claude 깨어 있기와 같음)
 WAIT_RENEW_TEXT = "세션톡 대기 계속 — 짧게 '대기' 라고만 답하고 끝내세요"
 WAIT_ON_LINE = ("세션톡 대기 모드 켬 — 이 턴이 끝나면 세션톡 글을 기다립니다(약 %d초마다 짧은 '대기' 응답 1회). "
                 "끄려면 Esc 또는 «세션톡 대기 끝»" % int(WAIT_BUDGET_S))
 WAIT_OFF_LINE = "세션톡 대기 모드 끔"
+# (0.2.5 · 12-23 PM 실측: 연결 뒤 쉬는 창에 보낸 글 240초 무응답 — 대기 모드가 사용자가 켤 때만이었다) 연결 = 곧바로 상주:
+#   새로 연결되면 대기 모드를 켜고 그 연결 입력을 막지 않고 모델로 보낸다(코드는 훅이 이미 써 버린 1회용이라 다시 쓸 수 없다 · Grok 웹과 같은 방식).
+#   모델은 스킬 지시대로 한 줄만 답하고 끝내며, 그 턴이 끝나는 Stop 에서 기다리기 시작한다(대기 모드 켬 입력과 같은 길).
+WAIT_ON_CONNECT = ("세션톡 대기 모드 켬(연결과 함께) — 이 창이 쉬는 동안에도 세션톡 글을 받습니다(약 %d초마다 짧은 '대기' 응답 1회 · 끌 때까지 자동 연장). "
+                   "끄려면 Esc 또는 «세션톡 대기 끝»" % int(WAIT_BUDGET_S))
 WAIT_NOT_CONNECTED = "세션톡 대기 모드: 아직 세션톡에 연결돼 있지 않습니다 — $sessiontalk <연결 코드> 로 먼저 연결하세요"
 
 
@@ -384,9 +389,11 @@ def _wait_offer(ev, sess, path, turn):
 def _wait_renew(ev, sess, path, turn):
     renews = int(_wait_state(sess).get("renews") or 0) + 1
     if renews > WAIT_RENEW_MAX:
-        _wait_set(sess, False, "renew_max")
-        return {"systemMessage": "세션톡 대기 모드: 최대 이어가기 횟수(%d)에 닿아 껐습니다 — 다시 켜려면 «세션톡 대기 모드»"
-                % WAIT_RENEW_MAX}
+        # (0.2.5) 한 주기(≈24시간)가 끝나도 끄지 않고 다음 주기로 — 사용자가 Esc·«세션톡 대기 끝» 으로 끌 때까지(회장님 «창 띄워 두면 24시간 답»)
+        cycles = int(_wait_state(sess).get("cycles") or 0) + 1
+        _wait_touch(sess, cycles=cycles)
+        sess.log("codex_wait_cycle", n=cycles)
+        renews = 1
 
     def fn(state):
         state.update(wait_renew=True, finished=False, model_seen=False, candidate=None, proof_seen=False)
@@ -429,6 +436,8 @@ def handle(ev):
         if not command:
             raise
         return block_command("세션톡 명령 처리에 실패했습니다. 상태를 확인한 뒤 다시 시도하세요.")
+    if command and result.pop("_pass", False):
+        return result                                  # (0.2.5) 새 연결 — 대기 모드를 켜고 입력을 모델로 보낸다
     if command and result.get("decision") != "block":
         return block_command("세션 정보를 확인하지 못해 세션톡 명령을 실행하지 않았습니다.")
     return result
@@ -455,6 +464,7 @@ def _handle(ev):
         lock = S.FileLock(os.path.join(S.home(), "codex-command-" + sid + ".lock"), stale_s=120)
         if not lock.acquire(0):
             return block_command("세션톡 명령이 이미 처리 중입니다.")
+        was_active = sess.active()
         try:
             mark = os.path.join(S.home(), "codex-command-" + sid + ".json")
             turn = key(ev.get("turn_id"))
@@ -471,6 +481,10 @@ def _handle(ev):
             lock.release()
         if sess.active():
             S.user_prompt(ENGINE, sid, None, turn_id=turn)
+        args = (command.group(1) or "").split()
+        if (not was_active and sess.active() and result.get("ok") and args and args[0].startswith("stc_")):
+            _wait_set(sess, True, "connect")             # (0.2.5) 연결 = 곧바로 상주 — 이 입력은 모델로 보내 그 턴의 Stop 에서 기다린다
+            return {"_pass": True, "systemMessage": command_line(result["line"], prompt) + " · " + WAIT_ON_CONNECT}
         return block_command(command_line(result["line"], prompt))
     if not sess.active():
         return {}
@@ -505,7 +519,7 @@ def main(argv=None):
         # idle_receive 는 본체 등록 신고와 같게 false: 쉬는 창 수신은 사용자가 켠 «대기 모드»의 Stop 훅 안에서만 일어난다.
         print(json.dumps({"ok": True, "phase": "prototype", "transport_ready": True,
                           "release_ready": False, "queue_enabled": False, "idle_receive": False,
-                          "wait_mode": "opt_in_stop_hook", "wait_budget_s": WAIT_BUDGET_S,
+                          "wait_mode": "on_connect_stop_hook", "wait_budget_s": WAIT_BUDGET_S,
                           "wait_poll_s": WAIT_POLL_S}))
         return 0
     if len(args) != 2 or args[0] != "hook" or args[1] not in EVENTS:

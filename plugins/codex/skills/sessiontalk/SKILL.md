@@ -8,7 +8,11 @@ description: Show the result of the Sessiontalk plugin hook when the user explic
 The installed UserPromptSubmit hook handles `$sessiontalk <connection code>`
 and `$sessiontalk` locally. Never interpolate the code into a shell command.
 The synchronous hook blocks the command before model submission and displays
-the result in the user-facing system message. Do not repeat the input code or
+the result in the user-facing system message — except a successful new
+connection: then the hook turns wait mode on and lets the input through (the
+code was already used by the hook and cannot be used again). In that case reply
+with one short line only (for example `연결됨`), do not run tools, do not repeat
+or use the code, and end the turn; the Stop hook then starts waiting. Do not repeat the input code or
 read authentication files. A blocked input can still remain in local history.
 If no hook result is present, explain that hooks must first be installed and
 trusted using the client's hook UI; do not claim registration succeeded and do
@@ -26,8 +30,9 @@ loop, timer, or network command yourself).
   relayed back.
 - If the input is exactly `세션톡 대기 계속 — 짧게 '대기' 라고만 답하고 끝내세요`, reply
   only `대기` and stop. That reply is never posted.
-- `세션톡 대기 끝`, `$sessiontalk wait off` or Esc ends wait mode. The automatic
-  turn caps (consecutive/daily) still apply.
+- `세션톡 대기 끝`, `$sessiontalk wait off` or Esc ends wait mode. Wait mode
+  turns on by itself when a connection succeeds and renews itself every ~24h
+  until turned off. There is no automatic-turn cap.
 
 For package status only, resolve `../../scripts/sessiontalk.py` relative to this
 skill directory and run `python3 -I <resolved path> status`. `transport_ready`
