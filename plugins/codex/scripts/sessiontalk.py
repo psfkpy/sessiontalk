@@ -30,7 +30,7 @@ HOOK_FRAME = re.compile(r'<hook_prompt hook_run_id="stop:[0-9]+:([^"\r\n]+)">([\
 WAIT_ON_PROMPTS = ("세션톡 대기 모드", "세션톡 대기 모드 켜", "세션톡 대기 모드 켬")
 WAIT_OFF_PROMPTS = ("세션톡 대기 끝", "세션톡 대기 모드 끝", "세션톡 대기 모드 꺼", "세션톡 대기 모드 끔")
 WAIT_STOP_TIMEOUT_S = 600     # hooks.json 의 Stop timeout 과 같아야 한다(시험이 대조)
-WAIT_BUDGET_S = 570.0         # 한 번의 Stop 훅에서 기다리는 최대 시간(훅 시작부터) — 제한 시간보다 짧게
+WAIT_BUDGET_S = float(os.environ.get("SESSIONTALK_CODEX_WAIT_BUDGET_S") or 570.0)   # 한 번의 Stop 훅에서 기다리는 최대 시간(훅 시작부터) — 제한 시간보다 짧게(환경변수는 시험 전용)
 WAIT_POLL_S = 2.0             # 본체 조회 간격
 WAIT_RENEW_MAX = 144          # 이어가기 한 주기(≈24시간) — (0.2.5) 넘으면 끄지 않고 계수를 0 으로 되돌려 이어간다(끌 때까지 자동 연장 · Claude 깨어 있기와 같음)
 WAIT_RENEW_TEXT = "세션톡 대기 계속 — 짧게 '대기' 라고만 답하고 끝내세요"
@@ -42,6 +42,13 @@ WAIT_OFF_LINE = "세션톡 대기 모드 끔"
 #   모델은 스킬 지시대로 한 줄만 답하고 끝내며, 그 턴이 끝나는 Stop 에서 기다리기 시작한다(대기 모드 켬 입력과 같은 길).
 WAIT_ON_CONNECT = ("세션톡 대기 모드 켬(연결과 함께) — 이 창이 쉬는 동안에도 세션톡 글을 받습니다(약 %d초마다 짧은 '대기' 응답 1회 · 끌 때까지 자동 연장). "
                    "끄려면 Esc 또는 «세션톡 대기 끝»" % int(WAIT_BUDGET_S))
+# (0.2.6 · PM 재실측 12-23 19:00) 0.2.5 는 연결 입력을 넘기기만 해서 ⓐ 모델이 스킬 파일을 읽으려다 권한 확인 창을 띄우고, 훅 결과(systemMessage —
+#   사용자 화면용)를 못 봐 «훅이 없다» 고 잘못 안내했고 ⓑ 그 입력이 명령 갈래에서 바로 돌아가 턴 기록을 남기지 않아 그 턴의 Stop 이 기다리지 않았다.
+#   → 모델이 읽는 문맥(hookSpecificOutput.additionalContext — Codex 훅 문서 UserPromptSubmit)에 «이미 처리됨 · 도구 금지 · ‹대기› 한 단어» 를 싣고,
+#   턴 기록은 평소 입력처럼 남긴다(그 턴의 Stop 에서 기다림). 훅이 모델 호출 없이 대기에 들어가는 길은 없다 — 문서: 백그라운드 훅이 끝나도 새 턴은 열리지 않는다.
+CONNECT_CONTEXT = ("[세션톡] 이 입력(연결 줄)은 세션톡 플러그인 훅이 이미 처리했습니다 — 연결 완료 · 대기 모드 켬. "
+                   "도구를 쓰지 마세요(파일 읽기·셸 실행 금지 · 스킬 파일도 열지 마세요). 연결 코드는 이미 쓰여 다시 쓸 수 없습니다. "
+                   "«대기» 한 단어만 답하고 턴을 끝내세요 — 그 뒤 플러그인이 세션톡 글을 기다립니다.")
 WAIT_NOT_CONNECTED = "세션톡 대기 모드: 아직 세션톡에 연결돼 있지 않습니다 — $sessiontalk <연결 코드> 로 먼저 연결하세요"
 
 
@@ -406,6 +413,18 @@ def _wait_renew(ev, sess, path, turn):
     return out if out is not None else {}
 
 
+def _record_turn(ev, sess):
+    """연결 입력을 평소 UserPromptSubmit 처럼 턴 기록에 남긴다(어댑터 잠금 안 · 잠금을 못 잡으면 남기지 않음)."""
+    path = os.path.join(sess.dir, "codex.json")
+    lock = S.FileLock(os.path.join(sess.dir, "codex-adapter.lock"), stale_s=120)
+    if not lock.acquire(2.0):
+        return
+    try:
+        _locked_event(ev, sess, path)
+    finally:
+        lock.release()
+
+
 def command_match(ev):
     if not isinstance(ev, dict) or ev.get("hook_event_name") != "UserPromptSubmit":
         return None
@@ -484,7 +503,9 @@ def _handle(ev):
         args = (command.group(1) or "").split()
         if (not was_active and sess.active() and result.get("ok") and args and args[0].startswith("stc_")):
             _wait_set(sess, True, "connect")             # (0.2.5) 연결 = 곧바로 상주 — 이 입력은 모델로 보내 그 턴의 Stop 에서 기다린다
-            return {"_pass": True, "systemMessage": command_line(result["line"], prompt) + " · " + WAIT_ON_CONNECT}
+            _record_turn(ev, sess)                       # (0.2.6) 평소 입력처럼 턴 기록을 남긴다 — 없으면 그 턴의 Stop 이 «모르는 턴» 으로 보고 기다리지 않았다
+            return {"_pass": True, "systemMessage": command_line(result["line"], prompt) + " · " + WAIT_ON_CONNECT,
+                    "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": CONNECT_CONTEXT}}
         return block_command(command_line(result["line"], prompt))
     if not sess.active():
         return {}
