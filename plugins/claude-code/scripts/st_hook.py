@@ -137,7 +137,10 @@ def _out(obj):
 def _capabilities(cfg):
     """등록 때 본체에 신고하는 능력. Claude 플러그인은 쉬는 창 대기 스크립트(asyncRewake)가 있어 idle_receive=true.
     〔미확인〕 그 스크립트가 실제 세션에서 깨우는지는 실측 전 — 설정 claude_idle_receive 로 끌 수 있다."""
-    return {"idle_receive": bool(cfg.get("claude_idle_receive", True))}
+    # (0.6.14) 실행 환경 신고 — Claude Code 웹(claude.ai/code 클라우드)은 환경변수 CLAUDE_CODE_REMOTE 가 켜져 있다(공식 문서 «Claude Code on the web»:
+    #   훅에서 원격 환경을 가리는 변수). 세션 키(uuid)로는 웹·터미널을 가릴 수 없어 본체가 목록 묶음에 이 값을 쓴다. 〔PM 클라우드 세션 실측 필요〕
+    remote = str(os.environ.get("CLAUDE_CODE_REMOTE") or "").strip().lower() in ("1", "true", "yes")
+    return {"idle_receive": bool(cfg.get("claude_idle_receive", True)), "env": "web" if remote else "cli"}
 
 
 def _spawn_companion(sid, delivery_id, transcript, cfg):

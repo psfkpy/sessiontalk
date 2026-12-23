@@ -141,7 +141,7 @@ def evidence(session, event):
 
 
 def capabilities():
-    return {"idle_receive": False}
+    return {"idle_receive": False, "env": "cli"}      # (0.2.4) 실행 환경 신고 — Grok CLI(터미널)
 
 
 def on_prompt(event, key):

@@ -43,7 +43,7 @@ import time
 from urllib.parse import urlsplit
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 비교한다. 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.6.2"
+TOOL_VERSION = "0.6.3"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -199,7 +199,7 @@ def on_prompt(ev, key):
             roots = ev.get("workspace_roots")
             if isinstance(roots, list) and roots and isinstance(roots[0], str):
                 cwd = roots[0]
-            res = S.run_command(ENGINE, key, args, cwd, capabilities={"idle_receive": False})
+            res = S.run_command(ENGINE, key, args, cwd, capabilities={"idle_receive": False, "env": "web"})
         line = S.scrub(res.get("line") or "") or "세션톡: 처리했습니다"
     except Exception:
         res, line = {}, "세션톡 처리에 실패했습니다."
@@ -265,7 +265,7 @@ def _pending_connect(ev, key):
     roots = ev.get("workspace_roots")
     cwd = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else None
     try:
-        res = S.run_command(ENGINE, key, code, cwd, capabilities={"idle_receive": False})
+        res = S.run_command(ENGINE, key, code, cwd, capabilities={"idle_receive": False, "env": "web"})
         line = S.scrub(res.get("line") or "") or "세션톡: 처리했습니다"
     except Exception:
         line = "세션톡 연결에 실패했습니다."

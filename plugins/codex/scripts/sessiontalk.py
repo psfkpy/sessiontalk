@@ -464,7 +464,7 @@ def _handle(ev):
                 result = {"line": previous["line"]}
             else:
                 result = S.run_command(ENGINE, sid, command.group(1) or "", ev.get("cwd"),
-                                       capabilities={"idle_receive": False})
+                                       capabilities={"idle_receive": False, "env": "cli"})   # (0.2.3) 실행 환경 신고 — Codex CLI
                 result["line"] = command_line(result.get("line"), prompt)
                 S.write_json(mark, {"turn": turn, "hash": digest, "line": result["line"]})
         finally:

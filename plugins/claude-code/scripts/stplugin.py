@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 SPEC_VERSION = "v0.5"
 ENGINES = ("claude", "codex", "grok")
 
@@ -539,6 +539,10 @@ def _caps(capabilities):
     # 키가 없으면 보내지 않는다 — 본체는 «wake 키 없음 = 저장값 유지»(pmhub store._wake_field). 다른 엔진은 넘기지 않는다.
     if "wake" in c:
         out["wake"] = c["wake"]
+    # (0.5.3 · 12-23 회장님 «기기별 / 엔진별 네이티브 웹 묶음») 실행 환경 — "web"(그 서비스의 웹·클라우드 작업) | "cli"(터미널·데스크톱).
+    # 본체가 친구·채팅 목록을 묶는 데 쓴다(모르는 키는 본체가 무시 — 옛 본체와도 호환). 엔진 어댑터가 정해 넘긴다.
+    if c.get("env") in ("web", "cli"):
+        out["env"] = c["env"]
     return out
 
 

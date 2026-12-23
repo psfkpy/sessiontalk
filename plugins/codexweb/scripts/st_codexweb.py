@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.7"
+TOOL_VERSION = "0.7.8"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -69,7 +69,7 @@ REOFFER_S = 10 * 60.0
 CONNECT_WORDS = "/sessiontalk <코드>"
 WAIT_ON_WORDS = "/sessiontalk wait"
 WAIT_OFF_WORDS = "/sessiontalk wait off"
-CAPS = {"idle_receive": False}      # 쉬는 창 수신 수단 없음 — 대기는 wait 가 도는 동안만(턴이 끝나면 예약 턴이 다시 켠다)
+CAPS = {"idle_receive": False, "env": "web"}   # (0.7.8) env = 실행 환경 신고(Codex 웹) —      # 쉬는 창 수신 수단 없음 — 대기는 wait 가 도는 동안만(턴이 끝나면 예약 턴이 다시 켠다)
 OFF_FILE = "codexweb_off.json"      # «대기 끔» 표시 — 있으면 예약 턴(wait --auto)이 대기를 다시 켜지 않는다
 HEARTBEAT_S = 15.0                  # 대기 중인 wait 가 «살아 있음» 을 적는 간격
 ALIVE_STALE_S = 60.0                # 이보다 오래 적지 않은 wait 는 죽은 것으로 본다
