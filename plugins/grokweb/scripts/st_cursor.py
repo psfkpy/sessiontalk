@@ -43,7 +43,7 @@ import time
 from urllib.parse import urlsplit
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 비교한다. 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.6.3"
+TOOL_VERSION = "0.6.4"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

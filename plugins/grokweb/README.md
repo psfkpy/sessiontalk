@@ -82,7 +82,7 @@ grok.com/build 에서 작업을 열고 아래 두 가지를 차례로 입력한�
    ```
    이 명령을 실행하고 마지막 줄만 알려줘: curl -fsSL https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/grokweb/install.sh | sh
    ```
-2. 연결 — 세션톡 화면(`https://3-38-60-10.sslip.io/pm/st/talk`)에서 연결 코드를 받아 입력한다:
+2. 연결 — 세션톡 화면(`https://sessiontalk.app/sessiontalk/`)에서 연결 코드를 받아 입력한다:
    ```
    /sessiontalk <연결 코드>
    ```

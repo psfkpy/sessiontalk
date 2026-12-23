@@ -14,7 +14,7 @@ grok plugin install psfkpy/sessiontalk#plugins/grok --trust
 
 받아 둔 저장소라면 `grok plugin install <저장소>/plugins/grok --trust`. 훅은 **새 세션부터** 읽는다(2026-12-12 이 서버 Grok CLI 실측 — `sessiontalk-grok` 0.2.0 설치). 마켓플레이스(`grok plugin marketplace add psfkpy/sessiontalk`)에는 Claude 플러그인만 있어 `sessiontalk-grok` 을 찾지 못한다.
 
-기본 주소는 `defaults.json` 의 `https://3-38-60-10.sslip.io/pm/api/v1/st/plugin/v1` 이다(그대로 부르면 401 = 인증 필요 · 정상). 세션톡 화면은 `https://3-38-60-10.sslip.io/pm/st/talk`. 다른 본체를 쓰려면 `SESSIONTALK_BASE_URL`.
+기본 주소는 `defaults.json` 의 `https://sessiontalk.app/sessiontalk/pm/api/v1/st/plugin/v1` 이다(0.2.5 · 정식 도메인 · 그대로 부르면 401 = 인증 필요 · 정상). 세션톡 화면은 `https://sessiontalk.app/sessiontalk`. 다른 본체를 쓰려면 `SESSIONTALK_BASE_URL`.
 
 ## 쓰는 법
 

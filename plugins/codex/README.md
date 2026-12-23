@@ -12,7 +12,7 @@ codex plugin add sessiontalk-codex@sessiontalk
 ```
 
 1. **새** Codex 세션을 엽니다(`codex`). 시작 화면 또는 `/hooks`에서 이 플러그인의 훅 6개와 실행 스크립트를 검토하고 **신뢰**합니다. 신뢰하지 않으면 훅이 실행되지 않습니다.
-2. 세션톡 화면 `https://3-38-60-10.sslip.io/pm/st/talk`에서 일회용 연결 코드를 받아 입력창에 `$sessiontalk <연결 코드>` 를 넣습니다(꺾쇠 없이).
+2. 세션톡 화면 `https://sessiontalk.app/sessiontalk/`에서 일회용 연결 코드를 받아 입력창에 `$sessiontalk <연결 코드>` 를 넣습니다(꺾쇠 없이).
 3. 쉬는 동안에도 받고 싶으면 입력창에 `세션톡 대기 모드`(또는 `$sessiontalk wait`). 끄려면 `Esc` 또는 `세션톡 대기 끝`(또는 `$sessiontalk wait off`).
 
 두 줄 설치는 공개 저장소 루트 marketplace(이름 `sessiontalk`)에 `sessiontalk-codex` 항목이 실려 있어야 동작합니다. 실려 있지 않은 판이면 아래 «수동 설치»를 쓰세요.
@@ -47,7 +47,7 @@ Codex CLI 에는 타이머가 없고, 기본 셸 샌드박스(workspace-write)�
 - Codex CLI `0.177.3`, Linux, Python 3, ChatGPT 구독 로그인(0.1.x 실기 시험).
 - Codex CLI `0.177.4`: 로그인 없이 임시 `CODEX_HOME` 에 로컬 marketplace 로 0.2.0 설치·`plugin list` 표시·스킬 인식까지만 확인했습니다. **훅(대기 모드 포함) 실기 시험은 아직입니다.**
 - CLI `0.166.0`에서는 설치·활성으로 표시돼도 이 꾸러미의 훅이 0개로 표시됐습니다. `0.177.3`에서는 훅 6개를 인식했습니다. 중간 버전의 지원 여부는 확인하지 않았습니다.
-- 기본 서버: `https://3-38-60-10.sslip.io/pm/api/v1/st/plugin/v1`.
+- 기본 서버: `https://sessiontalk.app/sessiontalk/pm/api/v1/st/plugin/v1`(0.2.4 · 정식 도메인 — 예전 `3-38-60-10.sslip.io`).
 - 설치는 계정 연결과 별개입니다. 먼저 훅이 실제로 실행되는지 확인하세요.
 
 ## 수동 설치 (공개 marketplace 에 Codex 항목이 없을 때)
@@ -97,7 +97,7 @@ $sessiontalk status
 
 ## 연결과 해제
 
-세션톡 화면 `https://3-38-60-10.sslip.io/pm/st/talk`에서 본인 계정으로 로그인해 일회용 연결 코드를 받습니다. 신뢰된 훅이 실행되는 Codex 입력창에 다음을 넣습니다.
+세션톡 화면 `https://sessiontalk.app/sessiontalk/`에서 본인 계정으로 로그인해 일회용 연결 코드를 받습니다. 신뢰된 훅이 실행되는 Codex 입력창에 다음을 넣습니다.
 
 ```text
 $sessiontalk <연결 코드>

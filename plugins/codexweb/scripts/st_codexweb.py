@@ -15,7 +15,7 @@
 
 〔웹 Codex 사실 — 지시 근거〕
   · 웹 Codex 는 플러그인 훅을 돌리지 않는다 → 이 도구는 훅 없이 에이전트가 부르는 평범한 명령이다.
-  · 에이전트 인터넷은 기본 꺼짐 — 사용자가 환경 설정에서 허용 도메인(3-38-60-10.sslip.io)을 더해야 본체에 닿는다.
+  · 에이전트 인터넷은 기본 꺼짐 — 사용자가 환경 설정에서 허용 도메인(sessiontalk.app — 예전 3-38-60-10.sslip.io)을 더해야 본체에 닿는다.
   · 같은 작업의 VM·파일은 후속 메시지 사이에 약 7일 남는다 → 상태는 저장소 작업 폴더(.sessiontalk/state/)에 둔다.
   · 셸 `sleep 120` 이 끝까지 돌았다(30초 끊김 없음) → wait 는 기본 10분 막고 있는다.
   · 바깥에서 작업을 깨울 길은 없지만, 그 채팅 안의 예약(automations_create · thread_mode existing_chat · 최소 10분 간격)이
@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.8"
+TOOL_VERSION = "0.7.9"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다

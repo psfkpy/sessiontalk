@@ -1,4 +1,4 @@
 {
-  "base_url": "https://3-38-60-10.sslip.io/pm/api/v1/st/plugin/v1",
+  "base_url": "https://sessiontalk.app/sessiontalk/pm/api/v1/st/plugin/v1",
   "wake_url": "https://3-38-60-10.sslip.io/st-wake"
 }
