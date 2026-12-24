@@ -2,6 +2,11 @@
 
 **가장 큰 위험.** 연결 코드 교환은 UserPromptSubmit 가 프롬프트 원문을 줄 때만 된다. 설치본의 공통 필드 목록에는 그 필드 이름이 없다. 이 어댑터는 `prompt`, `user_prompt`, `userPrompt` 만 본다. 셋 다 없으면 코드를 교환하지 못하고 프롬프트를 막지 못한다. 실측은 회장님 승인 뒤다.
 
+**0.2.7(12-23) 쉬는 창 수신**: 연결 줄을 넣으면 그 턴 끝에 플러그인이 «감시 명령(`st_hook.py watch <세션>`)에 모니터를 붙여라» 를 넣는다.
+감시 명령은 끝나지 않고 세션톡 본체를 긴 대기로 조회하다가 새 글이 오면 한 줄을 출력하고, 그 알림이 쉬는 창에 새 턴을 연다(PM 실측 · Grok 1.0.116) →
+그 턴 끝의 Stop 훅이 평소처럼 글을 넣는다. Stop 계속하기는 한 턴 8회 한도라 Stop 안에서 기다리는 방식은 쓰지 않는다.
+Claude Code 세션톡이 함께 깔린 컴퓨터면 세션 시작 때 Grok 설정 기존 [plugins] 표에 disabled = ["sessiontalk"] 를 넣는다(이름 중복 해소 · 다음 시작부터 · 설정 grok_fix_claude_conflict=false 로 끔).
+
 **지금 기준.** 공통 부품 0.5.0 사본 `scripts/stplugin.py`(기준 커밋 8e4a8db). 정본 `common/stplugin.py` 는 고치지 않는다. `idle_receive` 는 false. 쉬는 창 수신은 안 된다. 수신 확인은 입력 칸 하나의 글 전체가 넣은 글과 같을 때만 한다(앞뒤 공백·줄바꿈만 무시). Grok 1.0.106 headless 실측 접두어는 `Stop hook feedback:\n- ` 이고, 빈 문자열과 함께 `prefixes` 로 넘긴다. Claude 의 `Stop hook feedback:\n`(불릿 없음)은 맞지 않는다. 증거 이름은 `transcript` 만 넘긴다. `stopHookActive` 와 모델 답은 증거가 아니다. 한 턴 주입은 7회(`may_offer`)에서 멈춘다. origin 은 공통 부품이 확인까지 유지한다. holding 은 훅이 돌 때만 다시 보낸다. 명령은 `decision:block` 으로 막고, 모델에 붙이는 additionalContext 는 없다.
 
 이 폴더는 표준 라이브러리만 쓰고, worknote2 `lib/`·`server.py`·pmhub 를 import 하지 않는다.

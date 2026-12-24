@@ -1,5 +1,5 @@
 {
   "name": "sessiontalk-grok",
-  "version": "0.2.5",
+  "version": "0.2.7",
   "description": "세션톡에 이 Grok 세션을 연결한다. 대화는 구독 세션이 하고, 플러그인은 글만 옮긴다."
 }

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -152,12 +153,20 @@ def on_prompt(event, key):
             S.user_prompt(ENGINE, key, text, prefixes=PREFIXES)
         return {}
     cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+    was_active = S.Session(ENGINE, key).active()
+    result = {}
     try:
         result = S.run_command(ENGINE, key, args, cwd, capabilities=capabilities())
         line = S.scrub(result.get("line") or "") or "세션톡 연결에 실패했습니다."
     except Exception:
         line = "세션톡 연결에 실패했습니다."
     S.user_prompt(ENGINE, key, text, prefixes=PREFIXES)
+    words = args.split()
+    if (result.get("ok") and not was_active and S.Session(ENGINE, key).active() and words and words[0].startswith("stc_")):
+        # (0.2.7) 연결 = 곧바로 상주 — 막지 않고 모델로 보낸다(명령 파일이 «도구 없이 ‹확인› 한 단어» 를 시킨다 · 코드는 이미 쓰인 1회용).
+        #   그 턴이 끝나는 Stop 훅이 «감시 스크립트에 모니터를 붙여라» 를 넣는다(watch_order).
+        S.Session(ENGINE, key).update(gw_watch_tries=0, gw_connect_line=line)
+        return {}
     return {"decision": "block", "reason": line}
 
 
@@ -185,9 +194,124 @@ def on_stop(event, key):
         return {"decision": "block", "reason": result["inject"]}
     if not active:
         session.update(block_streak=0)
+    order = watch_order(session, key)
+    if order:
+        return {"decision": "block", "reason": order}
     if result.get("notice"):
         return {"systemMessage": result["notice"]}
     return {}
+
+
+# ── 쉬는 창 수신(0.2.7 · PM 실측 12-23: Grok 1.0.116 은 모니터의 출력 한 줄이 쉬는 창에 사용자 입력 없이 새 턴을 연다) ──
+# Stop 계속하기는 한 턴에 8회까지라(«Stop hooks kept the agent working 8 times this turn: limit reached») Stop 안에서 기다리는 방식으론
+# 약 80분이 한계다. 대신: 연결 뒤 Stop 훅이 에이전트에게 감시 스크립트(watch)에 모니터를 붙이게 한다 → 감시 스크립트는 끝나지 않고
+# 본체를 긴 대기로 조회하다가 새 글이 오면 한 줄만 출력한다 → 그 알림이 쉬는 창에 턴을 열고 → 그 턴의 Stop 훅이 평소처럼 글을 넣는다.
+# 감시 스크립트는 글을 직접 넣지 않는다(넣는 것은 늘 Stop 훅 — 수신 확인·답 결속 규칙 그대로). 한 세션에 하나만 돈다.
+WATCH_FILE = "grok_watch.json"
+WATCH_STALE_S = 90.0                 # 감시 스크립트가 이보다 오래 «살아 있음» 을 적지 않으면 없는 것으로 본다(한 바퀴 = 긴 대기 ≤ 25초 + 여유)
+WATCH_TRIES_MAX = 3                  # 감시가 없을 때 «모니터를 붙여라» 를 연달아 넣는 상한(모델이 따르지 않을 때 무한 반복 방지 · Claude 재무장과 같음)
+WATCH_GRACE_S = 30.0                 # 지시 뒤 이 시간 안의 Stop 은 감시가 막 뜨는 중일 수 있다 —
+WATCH_WAIT_S = 4.0                   #   그때는 «살아 있음» 이 적힐 때까지 이만큼 기다린 뒤 판정(PM 실측: «붙임» 이 두 번 찍힘 · Stop 제한 8초 안)
+WATCH_LINE = "세션톡 글이 왔습니다 — «확인» 한 단어만 답하고 턴을 끝내세요(글은 플러그인이 턴 끝에 넣습니다)"
+
+
+def watch_cmd(key):
+    import shlex
+    return "%s %s watch %s" % (shlex.quote(sys.executable or "python3"), shlex.quote(os.path.join(HERE, "st_hook.py")), shlex.quote(key))
+
+
+def watch_alive(session, now=None):
+    now = time.time() if now is None else now
+    rec = S.read_json(os.path.join(session.dir, WATCH_FILE), {}) or {}
+    try:
+        fresh = 0 <= now - float(rec.get("ts") or 0) <= WATCH_STALE_S
+        pid = int(rec.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    if not fresh or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def watch_order(session, key, sleep=time.sleep):
+    """Stop 에서: 연결돼 있는데 감시 스크립트가 없으면 «모니터를 붙여라» 지시 글(연달아 WATCH_TRIES_MAX 번까지), 있으면 None."""
+    st = session.state() or {}
+    if not st.get("tag") or not st.get("enabled") or st.get("ended") or st.get("needs_relink"):
+        return None
+    if 0 <= time.time() - float(st.get("gw_watch_order_at") or 0) < WATCH_GRACE_S:
+        until = time.time() + WATCH_WAIT_S        # 방금 지시했다 — 모델이 붙인 감시가 첫 «살아 있음» 을 적을 때까지 잠깐 기다린다
+        while time.time() < until and not watch_alive(session):
+            sleep(0.2)
+    if watch_alive(session):
+        if st.get("gw_watch_tries"):
+            session.update(gw_watch_tries=0)
+        return None
+    tries = int(st.get("gw_watch_tries") or 0)
+    if tries >= WATCH_TRIES_MAX:
+        return None
+    session.update(gw_watch_tries=tries + 1, gw_watch_order_at=time.time())
+    head = st.get("gw_connect_line") or "세션톡에 연결돼 있습니다"
+    session.update(gw_connect_line=None)
+    return ("[세션톡 상주] %s — 사용자가 연결한 것이 곧 상주 요청이니 다시 묻지 마세요. 지금 할 일 하나: 아래 명령에 모니터를 붙이세요"
+            "(이 명령은 끝나지 않고, 세션톡 글이 올 때마다 한 줄을 출력합니다 — 출력 한 줄이 이 창을 깨웁니다):\n%s\n"
+            "붙인 뒤 «붙임» 한 단어만 답하고 턴을 끝내세요. 나중에 «%s» 알림이 오면 «확인» 한 단어만 답하세요 — 글은 플러그인이 턴 끝에 넣습니다."
+            % (head, watch_cmd(key), WATCH_LINE.split(" — ")[0]))
+
+
+def cmd_watch(key, sleep=time.sleep, out=None, max_loops=None):
+    """감시 스크립트(모니터가 붙는다) — 끝나지 않고, 본체에서 받은 새 글이 있으면 한 줄만 출력한다. 한 세션에 하나."""
+    out = out or sys.stdout
+    session = S.Session(ENGINE, key)
+    if not session.active():
+        out.write("세션톡: 이 세션은 연결돼 있지 않습니다 — 감시를 끝냅니다\n")
+        out.flush()
+        return 0
+    cfg = S.load_config()
+    lock = S.FileLock(os.path.join(session.dir, "grok-watch.lock"), stale_s=WATCH_STALE_S + 30)
+    if not lock.acquire(0):
+        return 0                                     # 다른 감시가 이미 돈다 — 조용히 끝(그 감시가 깨운다)
+    api = S.Api(cfg)
+    gen0 = (session.state() or {}).get("waiter_gen")
+    told = set()
+    loops = 0
+    try:
+        while max_loops is None or loops < max_loops:
+            loops += 1
+            lock.heartbeat()
+            S.write_json(os.path.join(session.dir, WATCH_FILE), {"pid": os.getpid(), "ts": time.time()})
+            st = session.state() or {}
+            if not st.get("tag") or not st.get("enabled") or st.get("ended") or st.get("waiter_gen") != gen0:
+                return 0                             # 연결 해제·세션 끝·새 창 — 새 창의 Stop 이 새 감시를 붙이게 한다
+            cfg = S.load_config()
+            busy = S.turn_busy(st, cfg)
+            pending = S._pending_ids(st)
+            fresh = [m for m in pending if m not in told]
+            if fresh and not busy:
+                out.write(WATCH_LINE + "\n")
+                out.flush()
+                told.update(fresh)
+            told.intersection_update(set(pending) | set((st.get("stored") or {}).keys()))
+            if not S.ensure_bound(session):
+                sleep(5.0)
+                continue
+            if S.outbox_pending(session):
+                S.outbox_flush(session, api, cfg, time.time() + float(cfg.get("stop_budget_s", 8.0)))
+            S.ack_flush(session, api)                # holding 갱신 · delivered 재시도
+            if busy or not S.has_capacity(session):
+                sleep(max(0.01, float(cfg.get("idle_poll_s", 2.0))))
+                continue
+            r = S.inbox_fetch(session, api, S.wait_of(cfg))
+            if not r.get("ok"):
+                sleep(min(30.0, max(1.0, float(cfg.get("retry_base_s", 1.0)) * 5)))
+    finally:
+        lock.release()
+    return 0
 
 
 def on_cancel(event, key):
@@ -197,9 +321,119 @@ def on_cancel(event, key):
     return {}
 
 
+# ── Claude Code 세션톡 플러그인과 함께 깔린 컴퓨터(0.2.6 · PM 실측 12-23) ──
+# Grok 은 ~/.claude 의 Claude Code 플러그인도 읽는다(공식 문서 «fully compatible with Claude Code») → Claude 쪽 sessiontalk 스킬과 이 플러그인의
+# 명령이 겹쳐 «/sessiontalk names more than one skill» 로 실행 전에 거절되고, Claude 훅 4개가 불러올 때 오류가 났다. Grok 설정
+# ~/.grok/config.toml 의 [plugins] disabled(문서 «Discover but do not activate»)에 "sessiontalk" 를 넣으면 둘 다 사라진다(PM 실측 —
+# ★기존 [plugins] 표 안에 넣어야 한다. 표를 하나 더 덧붙이면 오히려 이 플러그인이 꺼졌다). 그래서 세션 시작 때 한 번, Claude 세션톡이 깔린
+# 경우에만, TOML 을 읽어 기존 [plugins] 표의 disabled 줄을 고치거나 더한다. 쓰기 전후를 파싱해 disabled 말고는 하나도 안 바뀌었는지 대조하고,
+# 확신할 수 없는 모양(여러 줄 배열·표가 둘 등)이면 건드리지 않는다. 설정은 다음 Grok 시작부터 적용된다(이번 세션은 그대로).
+CLAUDE_PLUGIN = "sessiontalk"
+# 사용자 Grok 설정을 고치는 이 동작은 회장님 결정 대기(12-23) — 공통 설정 grok_fix_claude_conflict 로 끌 수 있다(기본 켬 · 결정이 «안 됨» 이면 기본값만 False 로).
+FIX_CONFLICT_DEFAULT = True
+_TABLE_RE = re.compile(r"^\s*\[")
+_PLUGINS_RE = re.compile(r"^\s*\[plugins\]\s*(#.*)?$")
+_DISABLED_RE = re.compile(r"^\s*disabled\s*=")
+
+
+def _claude_has_sessiontalk(env):
+    base = env.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    plugins = os.path.join(base, "plugins")
+    try:
+        with open(os.path.join(plugins, "installed_plugins.json"), encoding="utf-8") as f:
+            if ('"%s@' % CLAUDE_PLUGIN) in f.read():
+                return True
+    except (OSError, UnicodeError):
+        pass
+    return os.path.isdir(os.path.join(plugins, "cache", CLAUDE_PLUGIN))
+
+
+def grok_config_path(env):
+    return os.path.join(env.get("GROK_HOME") or os.path.join(os.path.expanduser("~"), ".grok"), "config.toml")
+
+
+def disable_claude_sessiontalk(env=None):
+    """→ 'skip'(Claude 세션톡 없음·tomllib 없음) | 'already' | 'added' | 'unsafe'(모양을 확신할 수 없어 그대로 둠) | 'error'."""
+    env = os.environ if env is None else env
+    try:
+        import tomllib
+    except ImportError:
+        return "skip"
+    if not _claude_has_sessiontalk(env):
+        return "skip"
+    path = grok_config_path(env)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ""
+    except (OSError, UnicodeError):
+        return "error"
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return "unsafe"
+    plugins = doc.get("plugins", {})
+    dis = plugins.get("disabled", []) if isinstance(plugins, dict) else None
+    if not isinstance(dis, list):
+        return "unsafe"
+    if CLAUDE_PLUGIN in dis:
+        return "already"
+    new_list = dis + [CLAUDE_PLUGIN]
+    line = "disabled = [" + ", ".join(json.dumps(x, ensure_ascii=False) for x in new_list) + "]\n"
+    lines = text.splitlines(keepends=True)
+    heads = [i for i, x in enumerate(lines) if _PLUGINS_RE.match(x)]
+    if len(heads) > 1:
+        return "unsafe"
+    if heads:
+        h = heads[0]
+        end = next((j for j in range(h + 1, len(lines)) if _TABLE_RE.match(lines[j])), len(lines))
+        found = [j for j in range(h + 1, end) if _DISABLED_RE.match(lines[j])]
+        if found:
+            try:
+                one_line = tomllib.loads(lines[found[0]]).get("disabled") == dis
+            except tomllib.TOMLDecodeError:
+                one_line = False
+            if not one_line:
+                return "unsafe"                      # 여러 줄 배열 등 — 고치지 않는다
+            lines[found[0]] = line
+        else:
+            lines.insert(h + 1, line)
+        new = "".join(lines)
+    else:
+        new = text + ("" if not text or text.endswith("\n") else "\n") + ("\n" if text else "") + "[plugins]\n" + line
+    try:
+        got = tomllib.loads(new)
+    except tomllib.TOMLDecodeError:
+        return "unsafe"
+    want = dict(doc)
+    want["plugins"] = dict(plugins, disabled=new_list)
+    if got != want:
+        return "unsafe"                              # disabled 말고 다른 값이 바뀌면 쓰지 않는다
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if text:
+            S.write_json(os.path.join(S.ensure_dir(S.home()), "grok_config_backup.json"), {"path": path, "text": text})
+        tmp = path + ".sessiontalk.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(tmp, path)
+    except OSError:
+        return "error"
+    return "added"
+
+
 def on_start(event, key):
     path = transcript_path(event) or None
     S.session_started(ENGINE, key, path)
+    try:
+        r = (disable_claude_sessiontalk() if S.load_config().get("grok_fix_claude_conflict", FIX_CONFLICT_DEFAULT) is not False
+             else "off")
+        if r != "skip":
+            S.write_json(os.path.join(S.ensure_dir(S.home()), "grok_config_fix.json"), {"result": r, "ts": time.time()})
+    except Exception:
+        pass
     return {}
 
 
@@ -238,6 +472,12 @@ def handle(event, env=None):
 
 
 def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    if len(argv) >= 3 and argv[1] == "watch":
+        try:
+            return cmd_watch(argv[2]) if S.KEY_RE.match(argv[2]) else 2
+        except KeyboardInterrupt:
+            return 0
     try:
         raw = sys.stdin.read()
         event = json.loads(raw or "{}")
