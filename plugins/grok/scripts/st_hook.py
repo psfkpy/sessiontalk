@@ -167,6 +167,11 @@ def on_prompt(event, key):
         #   그 턴이 끝나는 Stop 훅이 «감시 스크립트에 모니터를 붙여라» 를 넣는다(watch_order).
         S.Session(ENGINE, key).update(gw_watch_tries=0, gw_connect_line=line)
         return {}
+    if result.get("ok") and [w.lower() for w in words] == ["on"] and S.Session(ENGINE, key).active():
+        # (0.2.8 · PM 실측 12-24) «/sessiontalk on» 도 연결처럼 모델로 보낸다. 막으면 턴이 생기지 않아 Stop 이 돌지 않고 → 감시(모니터)를
+        #   다시 붙이라는 지시가 없어 → 끈 동안 온 글도, 그 뒤 글도 사용자가 다른 글을 칠 때까지 받지 못했다(off 는 감시를 끝낸다).
+        S.Session(ENGINE, key).update(gw_watch_tries=0, gw_connect_line=line)
+        return {}
     return {"decision": "block", "reason": line}
 
 
@@ -213,6 +218,10 @@ WATCH_TRIES_MAX = 3                  # 감시가 없을 때 «모니터를 붙�
 WATCH_GRACE_S = 30.0                 # 지시 뒤 이 시간 안의 Stop 은 감시가 막 뜨는 중일 수 있다 —
 WATCH_WAIT_S = 4.0                   #   그때는 «살아 있음» 이 적힐 때까지 이만큼 기다린 뒤 판정(PM 실측: «붙임» 이 두 번 찍힘 · Stop 제한 8초 안)
 WATCH_LINE = "세션톡 글이 왔습니다 — «확인» 한 단어만 답하고 턴을 끝내세요(글은 플러그인이 턴 끝에 넣습니다)"
+# (0.2.8 · PM 실측 12-24: 모델이 모니터를 붙이지 않고 «붙임» 만 답함 → 두 번째 지시 뒤 파일·프로세스를 뒤지다 2분 51초) 감시는 뜨자마자
+#   이 줄을 한 번 찍는다 — 모델은 이 줄을 모니터 출력에서 본 뒤에만 «붙임» 이라 답한다. Stop 은 감시의 «살아 있음» 기록으로 판정하고,
+#   없으면 «아직 안 붙음 — 기록이 없다» 고 정확히 알려 준다(찾아볼 것 없음).
+WATCH_START = "세션톡 감시 시작됨 — 모니터가 붙었습니다. 이제 «붙임» 한 단어만 답하고 턴을 끝내세요"
 
 
 def watch_cmd(key):
@@ -258,10 +267,18 @@ def watch_order(session, key, sleep=time.sleep):
     session.update(gw_watch_tries=tries + 1, gw_watch_order_at=time.time())
     head = st.get("gw_connect_line") or "세션톡에 연결돼 있습니다"
     session.update(gw_connect_line=None)
-    return ("[세션톡 상주] %s — 사용자가 연결한 것이 곧 상주 요청이니 다시 묻지 마세요. 지금 할 일 하나: 아래 명령에 모니터를 붙이세요"
+    start, wake = WATCH_START.split(" — ")[0], WATCH_LINE.split(" — ")[0]
+    if tries:
+        # 두 번째부터: 무엇이 없는지 정확히 — 모델이 «붙었는지» 를 찾아보지 않게
+        return ("[세션톡 상주] 아직 안 붙음 — 플러그인이 방금 확인했습니다: 감시 명령의 «살아 있음» 기록이 없습니다(모니터 도구가 실제로 호출되지 않았거나 "
+                "명령이 끝났습니다). 파일·프로세스를 찾아보지 마세요. 지금 모니터 도구를 호출해 아래 명령을 그대로 실행하세요:\n%s\n"
+                "모니터 출력에 «%s» 줄이 보이면 «붙임» 한 단어만 답하고 턴을 끝내세요(%d/%d번째 알림)."
+                % (watch_cmd(key), start, tries + 1, WATCH_TRIES_MAX))
+    return ("[세션톡 상주] %s — 사용자가 연결한 것이 곧 상주 요청이니 다시 묻지 마세요. 지금 할 일 하나: 모니터 도구를 호출해 아래 명령을 실행하세요"
             "(이 명령은 끝나지 않고, 세션톡 글이 올 때마다 한 줄을 출력합니다 — 출력 한 줄이 이 창을 깨웁니다):\n%s\n"
-            "붙인 뒤 «붙임» 한 단어만 답하고 턴을 끝내세요. 나중에 «%s» 알림이 오면 «확인» 한 단어만 답하세요 — 글은 플러그인이 턴 끝에 넣습니다."
-            % (head, watch_cmd(key), WATCH_LINE.split(" — ")[0]))
+            "모니터 출력에 «%s» 줄이 보인 뒤에만 «붙임» 한 단어만 답하고 턴을 끝내세요 — 도구를 호출하지 않고 «붙임» 이라 답하면 플러그인이 기록이 없음을 보고 다시 알립니다. "
+            "나중에 «%s» 알림이 오면 «확인» 한 단어만 답하세요 — 글은 플러그인이 턴 끝에 넣습니다."
+            % (head, watch_cmd(key), start, wake))
 
 
 def cmd_watch(key, sleep=time.sleep, out=None, max_loops=None):
@@ -276,6 +293,9 @@ def cmd_watch(key, sleep=time.sleep, out=None, max_loops=None):
     lock = S.FileLock(os.path.join(session.dir, "grok-watch.lock"), stale_s=WATCH_STALE_S + 30)
     if not lock.acquire(0):
         return 0                                     # 다른 감시가 이미 돈다 — 조용히 끝(그 감시가 깨운다)
+    S.write_json(os.path.join(session.dir, WATCH_FILE), {"pid": os.getpid(), "ts": time.time()})   # «살아 있음» 을 시작 줄보다 먼저
+    out.write(WATCH_START + "\n")                    # (0.2.8) 시작 줄 — 모델이 «붙임» 이라 답하는 근거(감시 하나만 찍는다 · 자물쇠 뒤)
+    out.flush()
     api = S.Api(cfg)
     gen0 = (session.state() or {}).get("waiter_gen")
     told = set()
