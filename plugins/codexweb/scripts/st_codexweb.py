@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.9"
+TOOL_VERSION = "0.7.10"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -82,6 +82,16 @@ CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 —
                   "① `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) "
                   "② `%s wait` 를 실행하고 그 출력의 안내를 따르세요. " + FOREGROUND)
 KEEPALIVE_EVERY_MIN = 10            # 웹 Codex 예약의 최소 간격(실측: 10분 미만은 받지 않는다)
+# ── 대기 공백 좁히기(0.7.10 · 12-27 회장님 지적 «원래 즉시 됐다» · PM 실측: 대기 중 글 7초 · 대기 사이 공백에 온 글 최대 약 10분) ──
+# 0.7.9 까지: wait 기본 10분 = 예약 간격 10분. 예약 턴이 10분 대기를 마치고 턴을 끝내면(실측 «10분 18초 작업함») 그사이 지난 예약 눈금은
+# 그 턴이 돌던 중이라 새 턴을 열지 못했고(공백이 다음 눈금까지 ≈ 9분 40초 — 실측 «약 10분 뒤 가져감» 과 맞음), 다음 눈금까지 아무도 조회하지 않았다.
+# 0.7.10: --max-min 을 주지 않은 wait 는 «다음 예약 눈금 TICK_MARGIN_S 전» 에 끝난다(예약 눈금 = keepalive_spec 의 10분 눈금 · 에포크 600초 배수).
+#   AI 가 같은 턴에서 wait 를 다시 돌리면 공백 0(규칙 2 그대로) · 턴을 끝내면 곧 오는 눈금이 새 예약 턴을 연다(공백 ≈ 여유 − 마무리 + 턴 시작).
+#   한 번의 대기가 MIN_WAIT_S 보다 짧아지면 그다음 눈금까지. 실제 공백은 대기 구간 기록(WAIT_LOG)으로 재고 status 가 수치로 보여 준다.
+TICK_S = KEEPALIVE_EVERY_MIN * 60
+TICK_MARGIN_S = 45.0                # 근거: 실측 예약 턴 «10분 18초» = 대기 10분 + 마무리 18초 → 여유를 그 두 배 남짓
+MIN_WAIT_S = 60.0
+WAIT_LOG_KEEP_S = 48 * 3600.0       # 대기 구간 기록을 이만큼 남긴다(공백 수치 = 최근 24시간)
 # ── 상주 재기동(0.7.1 · 회장님 지시 2026-12-19 «맥스 시간이 끝나면 다시 켜서 24시간 상주») ──
 # 상주가 끝나는 지점과 이 판의 재기동 규칙(전부 출력 줄 + AGENTS.md 규칙 · 종료 코드는 0 그대로 — 0 아닌 값은 에이전트가 «실패» 로 읽고 되풀이한다):
 #   ① wait 한 번의 시간 끝(기본 10분 · 상한 WAIT_MAX_MIN) → TIMEOUT_LINE → 같은 명령 다시(0.7.0 그대로)
@@ -245,6 +255,7 @@ def cmd_status(_args):
     else:
         out(S.status(ENGINE, key).get("line") or "세션톡: 상태를 읽지 못했습니다")
         out(keepalive_line())
+        out(gap_line())
     out(version_line())
     return 0
 
@@ -457,6 +468,55 @@ def keepalive_line(now=None):
                int(rec.get("checks") or 0), _hm(float(rec.get("check_at") or 0)), int(rec.get("daily_waits") or 0)))
 
 
+def aligned_deadline(now=None):
+    """(0.7.10) --max-min 없는 wait 의 끝 시각 = 다음 예약 눈금 TICK_MARGIN_S 전(그때까지 MIN_WAIT_S 가 안 되면 그다음 눈금)."""
+    now = time.time() if now is None else now
+    tick = (int(now) // TICK_S + 1) * TICK_S
+    while tick - TICK_MARGIN_S - now < MIN_WAIT_S:
+        tick += TICK_S
+    return tick - TICK_MARGIN_S
+
+
+def _wait_log(start, end, why):
+    """대기 구간 하나 [시작, 끝, 끝난 까닭] 을 상주 기록에 더한다(공백 수치용 · 토큰 없음 · 실패해도 무시)."""
+    try:
+        rec = _ka_rec()
+        wins = [w for w in (rec.get("waits") or []) if isinstance(w, list) and len(w) == 3 and end - float(w[1]) <= WAIT_LOG_KEEP_S]
+        wins.append([round(start, 1), round(end, 1), why])
+        rec["waits"] = wins[-600:]
+        S.write_json(os.path.join(S.ensure_dir(S.home()), KA_FILE), rec)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def gap_stats(wins, now=None, span_s=24 * 3600.0):
+    """최근 span_s 동안 대기 구간 사이의 공백(앞 구간 끝 → 다음 구간 시작) — (공백 수, 중앙값 초, 최대 초, 대기로 덮인 비율)."""
+    now = time.time() if now is None else now
+    ws = sorted((float(a), float(b)) for a, b, _w in wins if now - float(b) <= span_s)
+    if not ws:
+        return 0, 0.0, 0.0, 0.0
+    gaps, covered, cur_s, cur_e = [], 0.0, ws[0][0], ws[0][1]
+    for a, b in ws[1:]:
+        if a > cur_e:
+            gaps.append(a - cur_e)
+            covered += cur_e - cur_s
+            cur_s, cur_e = a, b
+        else:
+            cur_e = max(cur_e, b)
+    covered += cur_e - cur_s
+    total = max(1.0, ws[-1][1] - ws[0][0])
+    gs = sorted(gaps)
+    med = gs[len(gs) // 2] if gs else 0.0
+    return len(gs), med, (gs[-1] if gs else 0.0), covered / total
+
+
+def gap_line(now=None):
+    n, med, mx, cov = gap_stats(_ka_rec().get("waits") or [], now)
+    if not n and not cov:
+        return "대기 공백(최근 24시간): 기록 없음"
+    return "대기 공백(최근 24시간): %d회 · 중앙값 %d초 · 최대 %d초 · 대기로 덮인 시간 %d%%" % (n, round(med), round(mx), round(cov * 100))
+
+
 def cmd_keepalive(_args):
     import json
     if _session() is None:
@@ -490,6 +550,7 @@ def cmd_off(_args):
 
 
 def cmd_wait(args, sleep=time.sleep):
+    aligned = _opt(args, "--max-min", None) is None      # (0.7.10) 기본 대기는 예약 눈금에 맞춰 끝난다
     try:
         max_min = float(_opt(args, "--max-min", WAIT_DEFAULT_MIN))
     except ValueError:
@@ -545,23 +606,34 @@ def cmd_wait(args, sleep=time.sleep):
         S.notify_status(sess, api, "waiting")
     except Exception:
         pass
-    deadline = time.time() + max_min * 60.0
+    t_start = time.time()
+    deadline = aligned_deadline(t_start) if aligned else t_start + max_min * 60.0
     daily_capped = False
-    print(WAIT_START % max_min, flush=True)
+    print(WAIT_START % round((deadline - t_start) / 60.0, 1), flush=True)
+    why = "exit"
+    try:
+        why = _wait_loop(sess, owner, nonce, ppid0, beat_at, cfg, api, deadline, daily_capped, sleep)
+    finally:
+        _wait_log(t_start, time.time(), why)
+    return 0
+
+
+def _wait_loop(sess, owner, nonce, ppid0, beat_at, cfg, api, deadline, daily_capped, sleep):
+    """wait 의 본 고리 — 끝난 까닭을 돌려준다(대기 구간 기록용): msg · timeout · gone · takeover · orphan · relink."""
     while True:
         st = sess.state() or {}
         if not st.get("tag") or not st.get("enabled"):
             out(NOT_CONNECTED)
-            return 0
+            return "gone"
         if (S.read_json(owner, {}) or {}).get("nonce") != nonce:
             out("다른 대기 명령이 이어받았습니다 — 이 출력은 무시하세요.")
-            return 0
+            return "takeover"
         if os.getppid() != ppid0:
             # 부른 셸이 사라졌다(턴이 끝나 남겨진 프로세스) — 아무도 읽지 않는 출력에 글을 꺼내지 않도록 조용히 끝낸다.
             # 대기 기록을 지워 다음 예약 턴이 «살아 있음» 으로 오판하지 않게 한다.
             sess.log("cw_orphan")
             _release_owner(sess, nonce)
-            return 0
+            return "orphan"
         if time.time() - beat_at >= HEARTBEAT_S:
             beat_at = time.time()
             _beat(sess, nonce)
@@ -580,7 +652,7 @@ def cmd_wait(args, sleep=time.sleep):
                 pass
             if not S.binding_ok(sess):
                 out(RELINK)
-                return 0
+                return "relink"
             d = S.offer_next(sess, cfg, "wait")
             did = d.get("delivery_id") if d.get("text") else None
             if not did and d.get("capped"):
@@ -606,7 +678,7 @@ def cmd_wait(args, sleep=time.sleep):
                 print(block)        # 본문은 _message_block 이 이미 가렸다
                 # 답을 쓰는 동안(수 분)에도 예약 턴이 «대기 살아 있음» 으로 보게 기록을 새로 적어 둔다 — 답 뒤 곧 wait 를 다시 돈다
                 _beat(sess, nonce)
-                return 0
+                return "msg"
         left = deadline - time.time()
         if left <= 0:
             out(TIMEOUT_LINE + " — " + FOREGROUND)
@@ -620,7 +692,7 @@ def cmd_wait(args, sleep=time.sleep):
                 sess.log("cw_automation_check")
                 out(AUTOMATION_CHECK % (int(AUTOMATION_CHECK_S // 60), KEEPALIVE_TITLE, _self_cmd()))
             _beat(sess, nonce)
-            return 0
+            return "timeout"
         sleep(max(0.01, min(left, float(cfg.get("idle_poll_s", 2.0)) + random.uniform(0, 0.3))))
 
 

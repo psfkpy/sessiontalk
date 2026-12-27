@@ -30,7 +30,7 @@ what to type, always show the `/sessiontalk …` form.
      `.sessiontalk/state/` — that one is never printed; see rule 4.)
 2. **Wait mode** — after a successful connect, or when the user says **`/sessiontalk wait`** or **«세션톡 대기 모드»**:
    - run `python3 .sessiontalk/st_codexweb.py wait` (when the user just typed `/sessiontalk wait` / «세션톡 대기 모드» themself, use
-     `wait --resume` for that first wait only). Let the command run to the end; it blocks up to 10 minutes.
+     `wait --resume` for that first wait only). Let the command run to the end; it blocks up to about 11 minutes (it ends just before the next keepalive tick).
    - **Run `wait` in the foreground and read its whole output before doing anything else.** Never run it in the background,
      and never end your turn while it is running or before you have read what it printed. If your command tool returns early
      with a running session, keep reading that session until the command exits. A message is only answered when you read
