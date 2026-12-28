@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.10"
+TOOL_VERSION = "0.7.11"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다
@@ -74,13 +74,30 @@ OFF_FILE = "codexweb_off.json"      # «대기 끔» 표시 — 있으면 예약
 HEARTBEAT_S = 15.0                  # 대기 중인 wait 가 «살아 있음» 을 적는 간격
 ALIVE_STALE_S = 60.0                # 이보다 오래 적지 않은 wait 는 죽은 것으로 본다
 KEEPALIVE_TITLE = "sessiontalk keepalive"
-STAY_NEXT = ("[세션톡 상주 — 사용자가 이미 요청했습니다 · 확인을 묻지 마세요] 지금 바로: "
-             "① 위 인자 그대로 mcp__codex_apps__automations_create 를 한 번 호출하세요(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 "
-             "is_enabled true) ② `%s wait` 를 실행하고 그 출력의 안내를 따르세요(그 명령이 끝나면 출력대로 같은 명령을 다시 실행). "
-             "사용자는 /sessiontalk wait · keepalive 를 따로 칠 필요가 없습니다. " + FOREGROUND)
-CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 — 확인을 묻지 말고 지금 바로: "
-                  "① `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) "
-                  "② `%s wait` 를 실행하고 그 출력의 안내를 따르세요. " + FOREGROUND)
+# ── 기계 점검 표식(0.7.11 · 12-28 회장님 설계 «체크리스트 강제형») — 각 단계가 실제로 성공했을 때만 도구가 «ST-OK …» 한 줄을 찍는다.
+#   연결 덩어리·AGENTS.md 가 «세 줄을 그대로 붙여 보고 · 없으면 ‹미완료 — 그 단계 다시›» 를 요구한다. 사용자는 세 줄로 완료를 확인한다.
+#   ① connect 성공 → ST_OK_CONNECT ② 예약을 만든(켠) 뒤 AI 가 돌려받은 예약 id 로 keepalive-ok → ST_OK_KEEPALIVE(예약 턴이 실제로 오면 저절로 확인)
+#   ③ wait 가 대기에 들어감 → ST_OK_WAIT. ②가 확인되지 않은 채 wait 를 돌리면 ST_MISSING_KA 를 함께 찍는다(대기는 계속 — 막지 않는다).
+#   훅이 없는 플랫폼이라 AI 가 지시를 어기는 것을 막을 수는 없다 — 빠진 단계를 눈과 출력으로 드러내는 것까지(완전 기계 = Codex CLI).
+ST_OK_CONNECT = "ST-OK connect"
+ST_OK_KEEPALIVE = "ST-OK keepalive (예약 id %s)"
+ST_OK_WAIT = "ST-OK wait alive (대기 시작 %s · 최대 %g분)"
+ST_MISSING_KA = ("ST-MISSING keepalive — 미완료: ② 예약 단계가 확인되지 않았습니다. 이 대기가 끝나면 «미완료 — ②단계 다시» 라고 쓰고 "
+                 "`%s keepalive` 가 찍는 인자로 automations_create(이미 있으면 automations_update 로 is_enabled true) → "
+                 "돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 를 실행한 뒤 wait 를 다시 실행하세요.")
+KA_ID_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,100}$")
+CHECKLIST = ("점검 — 각 단계 직후 채팅에 그대로 한 줄씩 붙이세요: [x] 연결됨: «ST-OK connect» 줄 · [x] 예약 생성·켜짐: «ST-OK keepalive …» 줄 · "
+             "[x] wait 실행·출력 끝까지 읽음: «ST-OK wait alive …» 줄. ST-OK 줄이 없는 단계가 있거나 «ST-MISSING» 이 찍히면 "
+             "«미완료 — ②단계 다시» 처럼 쓰고 그 단계를 다시 실행하세요. 출력을 끝까지 읽기 전에 턴을 끝내지 마세요.")
+STAY_NEXT = ("[세션톡 상주 — 사용자가 이미 요청했습니다 · 확인을 묻지 마세요] 지금 바로 «실제로 실행»: "
+             "② 위 인자 그대로 mcp__codex_apps__automations_create 를 한 번 호출하세요(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 "
+             "is_enabled true) → 돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 실행(«ST-OK keepalive» 줄) "
+             "③ `%s wait` 를 실행하고 그 출력의 안내를 따르세요(그 명령이 끝나면 출력대로 같은 명령을 다시 실행 · «ST-OK wait alive» 줄). "
+             "사용자는 /sessiontalk wait · keepalive 를 따로 칠 필요가 없습니다. " + CHECKLIST + " " + FOREGROUND)
+CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 — 확인을 묻지 말고 지금 바로 «실제로 실행»: "
+                  "② `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) → "
+                  "돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 실행 "
+                  "③ `%s wait` 를 실행하고 그 출력의 안내를 따르세요. " + CHECKLIST + " " + FOREGROUND)
 KEEPALIVE_EVERY_MIN = 10            # 웹 Codex 예약의 최소 간격(실측: 10분 미만은 받지 않는다)
 # ── 대기 공백 좁히기(0.7.10 · 12-27 회장님 지적 «원래 즉시 됐다» · PM 실측: 대기 중 글 7초 · 대기 사이 공백에 온 글 최대 약 10분) ──
 # 0.7.9 까지: wait 기본 10분 = 예약 간격 10분. 예약 턴이 10분 대기를 마치고 턴을 끝내면(실측 «10분 18초 작업함») 그사이 지난 예약 눈금은
@@ -191,9 +208,10 @@ def cmd_connect(args):
         _set_off(False)
         _ka_mark(check_at=time.time())       # 곧바로 keepalive 로 예약을 건다 — 점검은 AUTOMATION_CHECK_S 뒤부터
         out(line)
+        out(ST_OK_CONNECT)                   # (0.7.11) 기계 점검 표식 ① — 연결이 실제로 성공했을 때만
         # (0.7.4) 지시형 — «한 번에 연결» 은 작업 중간에 설치해 AGENTS.md 의 규칙 5 가 이 턴의 지침에 없을 수 있다.
         #   «다음: …» 만으로는 예약 만들기를 «사용자 확인이 필요한 일» 로 보고 되물었다(회장님 12-22) → 이미 요청했음을 분명히.
-        out(CONNECTED_NEXT % (_self_cmd(), KEEPALIVE_TITLE, _self_cmd()))
+        out(CONNECTED_NEXT % (_self_cmd(), KEEPALIVE_TITLE, _self_cmd(), _self_cmd()))
         out("사용자 안내: 대기 끄기 %s · 다시 켜기 %s · 상태 /sessiontalk status · 떠나기 /sessiontalk leave"
             % (WAIT_OFF_WORDS, WAIT_ON_WORDS))
     else:
@@ -527,6 +545,26 @@ def cmd_keepalive(_args):
         "automations_update 로 켜세요(is_enabled true). 없으면 아래 인자 그대로 mcp__codex_apps__automations_create 를 한 번 부르세요"
         "(schedule 의 \\n 은 실제 줄바꿈):" % KEEPALIVE_TITLE)
     print(json.dumps(keepalive_spec(), ensure_ascii=False, indent=1))
+    out("예약을 만든(또는 켠) 뒤 돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 를 실행하세요 — «ST-OK keepalive» 줄이 그 확인입니다." % _self_cmd())
+    return 0
+
+
+def ka_confirmed():
+    rec = _ka_rec()
+    return bool(rec.get("ka_ok_id") or rec.get("ka_ok_auto"))
+
+
+def cmd_keepalive_ok(args):
+    """(0.7.11) ② 확인 — AI 가 automations_create/update 로 돌려받은 예약 id 를 적는다 → «ST-OK keepalive» 한 줄."""
+    if _session() is None:
+        out(NOT_CONNECTED)
+        return 0
+    aid = args[0].strip() if args else ""
+    if not KA_ID_RE.match(aid):
+        out("사용법: keepalive-ok <예약 id> — automations_create(또는 automations_update)가 돌려준 예약 id 를 그대로 주세요")
+        return RC_USAGE
+    _ka_mark(ka_ok_id=aid, ka_ok_at=time.time(), check_at=time.time())
+    out(ST_OK_KEEPALIVE % aid)
     return 0
 
 
@@ -535,7 +573,7 @@ def cmd_stay_next(_args):
     if _session() is None:
         out(NOT_CONNECTED)
         return 0
-    out(STAY_NEXT % (KEEPALIVE_TITLE, _self_cmd()))
+    out(STAY_NEXT % (KEEPALIVE_TITLE, _self_cmd(), _self_cmd()))
     return 0
 
 
@@ -581,11 +619,11 @@ def cmd_wait(args, sleep=time.sleep):
             sess.log("cw_auto_redeliver", delivery=_open_delivery(st))
         elif wait_alive(sess):
             sess.log("cw_auto_skip")
-            _ka_mark(check_at=time.time())   # 예약 턴이 왔다 = 예약이 살아 있다
+            _ka_mark(check_at=time.time(), ka_ok_auto=time.time())   # 예약 턴이 왔다 = 예약이 살아 있다(② 저절로 확인)
             out(AUTO_ALIVE)
             return 0
         sess.log("cw_auto_start")
-        _ka_mark(bump="auto_starts", auto_last=time.time(), check_at=time.time())
+        _ka_mark(bump="auto_starts", auto_last=time.time(), check_at=time.time(), ka_ok_auto=time.time())
     else:
         _set_off(False)         # 사용자·에이전트가 대기를 켰다 — «대기 끔» 표시를 지운다
     if "--resume" in args:
@@ -610,6 +648,10 @@ def cmd_wait(args, sleep=time.sleep):
     deadline = aligned_deadline(t_start) if aligned else t_start + max_min * 60.0
     daily_capped = False
     print(WAIT_START % round((deadline - t_start) / 60.0, 1), flush=True)
+    out(ST_OK_WAIT % (time.strftime("%H:%M:%S UTC", time.gmtime(t_start)), round((deadline - t_start) / 60.0, 1)))   # (0.7.11) 표식 ③
+    if not auto and not ka_confirmed():
+        out(ST_MISSING_KA % (_self_cmd(), _self_cmd()))
+    sys.stdout.flush()
     why = "exit"
     try:
         why = _wait_loop(sess, owner, nonce, ppid0, beat_at, cfg, api, deadline, daily_capped, sleep)
@@ -767,8 +809,8 @@ def cmd_reply(args):
 
 CLI = {"connect": cmd_connect, "wait": cmd_wait, "reply": cmd_reply, "status": cmd_status, "leave": cmd_leave,
        "version": cmd_version, "keepalive": cmd_keepalive, "off": cmd_off,
-       "stay-next": cmd_stay_next}
-USAGE = ("사용법: %s connect <연결 코드> | wait [--max-min N] [--resume | --auto] | reply <답 번호> | keepalive | off | "
+       "stay-next": cmd_stay_next, "keepalive-ok": cmd_keepalive_ok}
+USAGE = ("사용법: %s connect <연결 코드> | wait [--max-min N] [--resume | --auto] | reply <답 번호> | keepalive | keepalive-ok <예약 id> | off | "
          "status | leave | version")
 
 

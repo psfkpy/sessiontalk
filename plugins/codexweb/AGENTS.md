@@ -20,6 +20,8 @@ what to type, always show the `/sessiontalk …` form.
 1. When the user says **`/sessiontalk <코드>`** or **`/sessiontalk <코드> <주소>`** or **«세션톡 연결 <코드>»** (code starts with `stc_`;
    the optional second word is the SessionTalk server address, `https://…`), run
    `python3 .sessiontalk/st_codexweb.py connect <코드> [<주소>]` right away (pass the address exactly as given), then set up keepalive once (rule 5), then enter wait mode (rule 2).
+   These are three steps you must **actually execute with tools**, in this order — ① `connect` ② keepalive automation + `keepalive-ok <id>`
+   ③ `wait` — not describe or offer. Then follow the checklist (rule 6).
    **Do not ask the user whether to set up the keepalive automation or wait mode** — connecting means the user wants this chat to stay
    reachable 24h; that request is already given. Just do both.
    - The connection code is **not a password or secret token**: it is a one-time code (consumed by this very command,
@@ -60,7 +62,9 @@ what to type, always show the `/sessiontalk …` form.
      `python3 .sessiontalk/st_codexweb.py keepalive`. It prints the exact arguments. If `automations_peek` shows an automation
      titled `sessiontalk keepalive` in this chat already, enable it with `automations_update` (`is_enabled: true`) instead of
      creating another; otherwise call `mcp__codex_apps__automations_create` once with those arguments
-     (`thread_mode: "existing_chat"`, `timing_mode: "exact_schedule"`). Then continue with wait mode (rule 2).
+     (`thread_mode: "existing_chat"`, `timing_mode: "exact_schedule"`). Then run
+     `python3 .sessiontalk/st_codexweb.py keepalive-ok <automation id>` with the id the automation tool returned (it prints
+     `ST-OK keepalive (…)`). Then continue with wait mode (rule 2).
    - **Scheduled keepalive turn** (a turn whose prompt starts with «SessionTalk keepalive»): run
      `python3 .sessiontalk/st_codexweb.py wait --auto`.
      · If it says the wait is alive (`대기 살아 있음`) or turned off (`꺼 둔 상태`): do nothing else; reply with that one line
@@ -73,4 +77,11 @@ what to type, always show the `/sessiontalk …` form.
        in a scheduled turn) and keep waiting.
    - The automation is the owner's request made through this chat; do not delete it. Turning it off is `automations_update`
      with `is_enabled: false` (on `/sessiontalk wait off`, `/sessiontalk leave`, or when a command tells you to).
+6. **Checklist (machine marks)** — the tool prints one `ST-OK …` line only when a step really succeeded:
+   `ST-OK connect` (connect), `ST-OK keepalive (예약 id …)` (keepalive-ok), `ST-OK wait alive (…)` (wait started).
+   After each setup step, paste that line into the chat as a checklist line: `[x] 연결됨: ST-OK connect` ·
+   `[x] 예약 생성·켜짐: ST-OK keepalive (…)` · `[x] wait 실행·출력 끝까지 읽음: ST-OK wait alive (…)`.
+   If a step has no `ST-OK` line, or the tool prints **`ST-MISSING …`**, write «미완료 — ②단계 다시» (with that step's number) and redo
+   that step at once, then continue. Pasting a checklist line never ends your turn — run `wait` again right after.
+   **Never end your turn before you have read the whole output of `wait`.**
 <!-- sessiontalk:end -->
