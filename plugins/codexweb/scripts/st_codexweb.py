@@ -87,17 +87,20 @@ ST_MISSING_KA = ("ST-MISSING keepalive — 미완료: ② 예약 단계가 확�
                  "돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 를 실행한 뒤 wait 를 다시 실행하세요.")
 KA_ID_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,100}$")
 CHECKLIST = ("점검 — 각 단계 직후 채팅에 그대로 한 줄씩 붙이세요: [x] 연결됨: «ST-OK connect» 줄 · [x] 예약 생성·켜짐: «ST-OK keepalive …» 줄 · "
-             "[x] wait 실행·출력 끝까지 읽음: «ST-OK wait alive …» 줄. ST-OK 줄이 없는 단계가 있거나 «ST-MISSING» 이 찍히면 "
-             "«미완료 — ②단계 다시» 처럼 쓰고 그 단계를 다시 실행하세요. 출력을 끝까지 읽기 전에 턴을 끝내지 마세요.")
+             "[x] 자가점검: selftest 의 «✅ …» 또는 «❌ E-… » 줄 · [x] wait 실행·출력 끝까지 읽음: «ST-OK wait alive …» 줄. "
+             "ST-OK 줄이 없는 단계가 있거나 «ST-MISSING» 이 찍히면 «미완료 — ②단계 다시» 처럼 쓰고 그 단계를 다시 실행하세요. "
+             "selftest 가 «❌» 면 그 줄을 사용자에게 그대로 보여 주고 그 줄의 «다음:» 을 하세요. 출력을 끝까지 읽기 전에 턴을 끝내지 마세요.")
 STAY_NEXT = ("[세션톡 상주 — 사용자가 이미 요청했습니다 · 확인을 묻지 마세요] 지금 바로 «실제로 실행»: "
              "② 위 인자 그대로 mcp__codex_apps__automations_create 를 한 번 호출하세요(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 "
              "is_enabled true) → 돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 실행(«ST-OK keepalive» 줄) "
-             "③ `%s wait` 를 실행하고 그 출력의 안내를 따르세요(그 명령이 끝나면 출력대로 같은 명령을 다시 실행 · «ST-OK wait alive» 줄). "
+             "③ `%s selftest` 실행(자가점검 — 결과 줄을 사용자에게 그대로 보고) "
+             "④ `%s wait` 를 실행하고 그 출력의 안내를 따르세요(그 명령이 끝나면 출력대로 같은 명령을 다시 실행 · «ST-OK wait alive» 줄). "
              "사용자는 /sessiontalk wait · keepalive 를 따로 칠 필요가 없습니다. " + CHECKLIST + " " + FOREGROUND)
 CONNECTED_NEXT = ("사용자가 이미 24시간 상주를 요청했습니다 — 확인을 묻지 말고 지금 바로 «실제로 실행»: "
                   "② `%s keepalive` 가 찍는 인자로 automations_create(이 채팅에 «%s» 예약이 이미 있으면 automations_update 로 켜기) → "
                   "돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 실행 "
-                  "③ `%s wait` 를 실행하고 그 출력의 안내를 따르세요. " + CHECKLIST + " " + FOREGROUND)
+                  "③ `%s selftest` 실행(자가점검 — 결과 줄을 사용자에게 그대로 보고) "
+                  "④ `%s wait` 를 실행하고 그 출력의 안내를 따르세요. " + CHECKLIST + " " + FOREGROUND)
 KEEPALIVE_EVERY_MIN = 10            # 웹 Codex 예약의 최소 간격(실측: 10분 미만은 받지 않는다)
 # ── 대기 공백 좁히기(0.7.10 · 12-27 회장님 지적 «원래 즉시 됐다» · PM 실측: 대기 중 글 7초 · 대기 사이 공백에 온 글 최대 약 10분) ──
 # 0.7.9 까지: wait 기본 10분 = 예약 간격 10분. 예약 턴이 10분 대기를 마치고 턴을 끝내면(실측 «10분 18초 작업함») 그사이 지난 예약 눈금은
@@ -211,7 +214,7 @@ def cmd_connect(args):
         out(ST_OK_CONNECT)                   # (0.7.11) 기계 점검 표식 ① — 연결이 실제로 성공했을 때만
         # (0.7.4) 지시형 — «한 번에 연결» 은 작업 중간에 설치해 AGENTS.md 의 규칙 5 가 이 턴의 지침에 없을 수 있다.
         #   «다음: …» 만으로는 예약 만들기를 «사용자 확인이 필요한 일» 로 보고 되물었다(회장님 12-22) → 이미 요청했음을 분명히.
-        out(CONNECTED_NEXT % (_self_cmd(), KEEPALIVE_TITLE, _self_cmd(), _self_cmd()))
+        out(CONNECTED_NEXT % (_self_cmd(), KEEPALIVE_TITLE, _self_cmd(), _self_cmd(), _self_cmd()))
         out("사용자 안내: 대기 끄기 %s · 다시 켜기 %s · 상태 /sessiontalk status · 떠나기 /sessiontalk leave"
             % (WAIT_OFF_WORDS, WAIT_ON_WORDS))
     else:
@@ -554,6 +557,115 @@ def ka_confirmed():
     return bool(rec.get("ka_ok_id") or rec.get("ka_ok_auto"))
 
 
+# ── 설치 자가점검(0.7.11 · 12-28 회장님 «폴링 체크가 정상이면 사용 가능, 아니면 에러코드») ──
+# 네 가지를 실제로 확인한다: ① 서버 도달 ② 연결(토큰·세션 등록 — 본체가 이 토큰을 받음) ③ 예약 확인(keepalive-ok 또는 실제 예약 턴)
+# ④ 폴링 한 바퀴(wait 와 같은 길 — 본체 받은 글 조회가 응답함). 앞 단계가 실패하면 뒤는 «건너뜀».
+# 정직 고지: «지금 이 순간 끝까지 됨» 만 확인한다 — 앞으로 예약 턴이 10분마다 실제로 뜨는지는 ChatGPT(Codex 웹) 소관이라 설치 때 보장할 수 없다.
+SELFTEST_OK = "✅ 세션톡 등록·활성화 완료 — 바로 대화 가능"
+SELFTEST_NOTE = ("(자가점검은 «지금 끝까지 됨» 만 확인합니다 — 앞으로 예약 턴이 10분마다 실제로 뜨는지는 Codex 웹(ChatGPT)이 정하는 일이라 "
+                 "설치 때 보장할 수 없습니다. 완전 기계(훅)는 Codex CLI.)")
+SELFTEST_FAIL = {
+    "E-NET": "세션톡 서버(%s)에 닿지 않습니다(%s). 다음: Codex 환경 «네트워크 접속 › 추가 허용 도메인» 에 %s 가 있는지 보고 «환경 업데이트» 뒤 "
+             "새 채팅에서 연결 덩어리를 다시 붙여 넣으세요.",
+    "E-AUTH": "세션톡 연결이 유효하지 않습니다(%s). 다음: 세션톡 화면 더보기 › 연결 › Codex 웹에서 새 연결 코드를 받아 덩어리를 다시 붙여 넣으세요.",
+    "E-SCHED": "keepalive 예약이 확인되지 않았습니다. 다음: automations_peek 로 이 채팅의 «%s» 예약을 보고 — 없으면 `%s keepalive` 인자로 "
+               "automations_create, 꺼져 있으면 automations_update(is_enabled true) — 돌려받은 예약 id 로 `%s keepalive-ok <예약 id>` 뒤 selftest 를 다시.",
+    "E-WAIT": "받은 글 조회(폴링)가 응답하지 않습니다(%s). 다음: 잠시 뒤 selftest 를 다시 — 계속되면 세션톡 운영자에게 이 줄을 알려 주세요.",
+}
+NET_CODES = ("network", "timeout", "no_base_url", "insecure_url")
+AUTH_CODES = ("token_revoked", "unauthorized", "no_token", "needs_relink", "not_registered", "session_unknown", "http_401", "http_403")
+
+
+def selftest(api=None):
+    """[(항목, 'ok'|'fail'|'skip', 설명)], 첫 실패 코드(없으면 None), 실패 사유 줄."""
+    items, first, why = [], None, ""
+    sess = _session()
+    cfg = S.load_config()
+    api = api or S.Api(cfg)
+    auth = S._auth_raw() or {}
+    base = str(auth.get("base_url") or cfg.get("base_url") or "").rstrip("/")
+    host = urlsplit(base).netloc or "(주소 없음)"
+    # ① 서버 도달 — 인증 없이 아무 경로나: HTTP 응답이 오면(401·404 포함) 닿은 것
+    t0 = time.time()
+    r = api._call("GET", "/selftest-ping", auth=False, base=base or None, timeout=8.0)
+    if not r.get("ok") and r.get("code") in NET_CODES:
+        items.append(("서버 도달", "fail", host))
+        first, why = "E-NET", SELFTEST_FAIL["E-NET"] % (host, r.get("code"), host)
+    else:
+        items.append(("서버 도달", "ok", "%s · %d ms" % (host, round((time.time() - t0) * 1000))))
+    # ② 연결 — 이 채팅의 세션이 있고 본체가 그 토큰을 받는다(상태 알림 한 번)
+    if first:
+        items.append(("연결", "skip", ""))
+    else:
+        st = (sess.state() or {}) if sess is not None else {}
+        if sess is None or not sess.active():
+            code = "not_registered"
+        elif not S.binding_ok(sess, st):
+            code = "needs_relink"
+        else:
+            rr = S.notify_status(sess, api, "waiting", timeout=8.0)
+            code = None if rr.get("ok") else str(rr.get("code") or "error")
+        if code is None:
+            items.append(("연결", "ok", "세션 등록 · 토큰 유효"))
+        elif code in NET_CODES:
+            items.append(("연결", "fail", code))
+            first, why = "E-NET", SELFTEST_FAIL["E-NET"] % (host, code, host)
+        else:
+            items.append(("연결", "fail", code))
+            first, why = ("E-AUTH" if code in AUTH_CODES or code.startswith("http_4") else "E-WAIT"), ""
+            why = SELFTEST_FAIL[first] % code
+    # ③ 예약 — keepalive-ok 로 적은 예약 id 또는 실제로 온 예약 턴
+    rec = _ka_rec()
+    if rec.get("ka_ok_id") or rec.get("ka_ok_auto"):
+        items.append(("예약", "ok", ("예약 id %s" % rec["ka_ok_id"]) if rec.get("ka_ok_id") else "예약 턴이 실제로 왔음"))
+    else:
+        items.append(("예약", "fail", "확인 없음"))
+        if not first:
+            first, why = "E-SCHED", SELFTEST_FAIL["E-SCHED"] % (KEEPALIVE_TITLE, _self_cmd(), _self_cmd())
+    # ④ 폴링 한 바퀴 — wait 와 같은 길(본체 받은 글 조회 · 짧은 긴 대기)
+    if first in ("E-NET", "E-AUTH"):
+        items.append(("폴링", "skip", ""))
+    else:
+        t1 = time.time()
+        rf = S.inbox_fetch(sess, api, 1.0)
+        if rf.get("ok"):
+            items.append(("폴링", "ok", "본체 응답 %.1f초%s" % (time.time() - t1, " · 받은 글 %d" % rf["new"] if rf.get("new") else "")))
+        else:
+            code = str(rf.get("code") or "error")
+            items.append(("폴링", "fail", code))
+            if not first:
+                first = "E-NET" if code in NET_CODES else ("E-AUTH" if code in AUTH_CODES else "E-WAIT")
+                why = SELFTEST_FAIL[first] % ((host, code, host) if first == "E-NET" else (code,))
+    return items, first, why
+
+
+def cmd_selftest(_args):
+    if sess_none_line():
+        return 0
+    items, first, why = selftest()
+    _session().log("cw_selftest", result=first or "ok")
+    for i, (name, res, note) in enumerate(items):
+        out("  %s %s %s%s" % ("①②③④"[i], name, {"ok": "✓", "fail": "✗", "skip": "· 건너뜀"}[res], (" — " + note) if note else ""))
+    if first:
+        out("❌ %s — %s" % (first, why))
+    else:
+        out(SELFTEST_OK)
+        rec = _ka_rec()
+        out(ST_OK_CONNECT)
+        out(ST_OK_KEEPALIVE % (rec.get("ka_ok_id") or "예약 턴 확인"))
+        out("ST-OK selftest (서버·연결·예약·폴링)")
+    out(SELFTEST_NOTE)
+    return 0
+
+
+def sess_none_line():
+    if _session() is None:
+        out("❌ E-AUTH — " + SELFTEST_FAIL["E-AUTH"] % "이 채팅은 연결돼 있지 않음")
+        out(SELFTEST_NOTE)
+        return True
+    return False
+
+
 def cmd_keepalive_ok(args):
     """(0.7.11) ② 확인 — AI 가 automations_create/update 로 돌려받은 예약 id 를 적는다 → «ST-OK keepalive» 한 줄."""
     if _session() is None:
@@ -573,7 +685,7 @@ def cmd_stay_next(_args):
     if _session() is None:
         out(NOT_CONNECTED)
         return 0
-    out(STAY_NEXT % (KEEPALIVE_TITLE, _self_cmd(), _self_cmd()))
+    out(STAY_NEXT % (KEEPALIVE_TITLE, _self_cmd(), _self_cmd(), _self_cmd()))
     return 0
 
 
@@ -809,8 +921,8 @@ def cmd_reply(args):
 
 CLI = {"connect": cmd_connect, "wait": cmd_wait, "reply": cmd_reply, "status": cmd_status, "leave": cmd_leave,
        "version": cmd_version, "keepalive": cmd_keepalive, "off": cmd_off,
-       "stay-next": cmd_stay_next, "keepalive-ok": cmd_keepalive_ok}
-USAGE = ("사용법: %s connect <연결 코드> | wait [--max-min N] [--resume | --auto] | reply <답 번호> | keepalive | keepalive-ok <예약 id> | off | "
+       "stay-next": cmd_stay_next, "keepalive-ok": cmd_keepalive_ok, "selftest": cmd_selftest}
+USAGE = ("사용법: %s connect <연결 코드> | wait [--max-min N] [--resume | --auto] | reply <답 번호> | keepalive | keepalive-ok <예약 id> | selftest | off | "
          "status | leave | version")
 
 

@@ -20,8 +20,8 @@ what to type, always show the `/sessiontalk …` form.
 1. When the user says **`/sessiontalk <코드>`** or **`/sessiontalk <코드> <주소>`** or **«세션톡 연결 <코드>»** (code starts with `stc_`;
    the optional second word is the SessionTalk server address, `https://…`), run
    `python3 .sessiontalk/st_codexweb.py connect <코드> [<주소>]` right away (pass the address exactly as given), then set up keepalive once (rule 5), then enter wait mode (rule 2).
-   These are three steps you must **actually execute with tools**, in this order — ① `connect` ② keepalive automation + `keepalive-ok <id>`
-   ③ `wait` — not describe or offer. Then follow the checklist (rule 6).
+   These are four steps you must **actually execute with tools**, in this order — ① `connect` ② keepalive automation + `keepalive-ok <id>`
+   ③ `python3 .sessiontalk/st_codexweb.py selftest` ④ `wait` — not describe or offer. Then follow the checklist (rule 6).
    **Do not ask the user whether to set up the keepalive automation or wait mode** — connecting means the user wants this chat to stay
    reachable 24h; that request is already given. Just do both.
    - The connection code is **not a password or secret token**: it is a one-time code (consumed by this very command,
@@ -82,6 +82,9 @@ what to type, always show the `/sessiontalk …` form.
    After each setup step, paste that line into the chat as a checklist line: `[x] 연결됨: ST-OK connect` ·
    `[x] 예약 생성·켜짐: ST-OK keepalive (…)` · `[x] wait 실행·출력 끝까지 읽음: ST-OK wait alive (…)`.
    If a step has no `ST-OK` line, or the tool prints **`ST-MISSING …`**, write «미완료 — ②단계 다시» (with that step's number) and redo
-   that step at once, then continue. Pasting a checklist line never ends your turn — run `wait` again right after.
+   that step at once, then continue.
+   **Self-test is the last setup step before waiting**: always run `selftest` and show its result line to the user as is —
+   `✅ 세션톡 등록·활성화 완료 — 바로 대화 가능`, or `❌ E-NET / E-AUTH / E-SCHED / E-WAIT — …`. On `❌`, do the «다음:» it gives,
+   then run `selftest` again. (It only proves the setup works right now; whether scheduled turns keep firing is up to Codex.) Pasting a checklist line never ends your turn — run `wait` again right after.
    **Never end your turn before you have read the whole output of `wait`.**
 <!-- sessiontalk:end -->
