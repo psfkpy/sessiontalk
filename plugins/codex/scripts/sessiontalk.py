@@ -43,8 +43,148 @@ WAIT_OFF_LINE = "세션톡 대기 모드 끔"
 # (0.2.7 · T1228-172626-31d3 · 회장님 «설치 뒤 키를 한 번 더 따로 넣는 흐름이 이상하다 — 한 번에 점검까지») 연결 줄 하나가 «연결 + 점검 + 상주» 를
 #   끝낸다: 훅이 연결에 성공하면 Codex 웹의 ST-OK 세 줄과 대등한 체크리스트를 systemMessage 로 찍는다(훅 활성 · 연결됨 · 대기 모드 켬).
 #   훅이 돌았다는 사실 자체가 ①의 증거다(훅이 없으면 이 줄은 나올 수 없고 $sessiontalk 줄이 모델에게 그냥 간다).
-CONNECT_CHECKLIST = ("[x] 훅 활성: ST-OK hook (이 줄을 세션톡 훅이 처리함) · [x] 연결됨: ST-OK connect (%s) · "
-                     "[x] 대기 모드 켬: ST-OK wait (24시간 상주 · 끌 때까지 자동 연장 · 끄기 $sessiontalk wait off) — 더 할 일 없음, 세션톡에서 글을 보내세요.")
+# (0.2.9 · T1229-035009-5b11 · 회장님 확정 «ST-OK 는 실제 왕복 점검을 통과한 뒤에만») 연결 줄 하나가 ①~⑤를 차례로 스스로 점검한다:
+#   ① 훅 실행(이 줄을 훅이 처리함) ② 계정 연결(1회용 번호 교환) ③ 세션 등록(본체가 세션을 돌려줌) — 연결 훅에서 ·
+#   ④ 메시지 왕복(본체에 자가점검 글을 넣어 달라 하고, 대기 루프가 그 글을 받아 스스로 답을 올려 본체가 접수) ⑤ 대기 준비(대기 루프가 실제로 시작) — Stop 훅에서.
+#   연결 직후 표시는 «연결 완료 · 자동 점검 중». ⑤개 모두 통과한 Stop 에서만 «ST-OK · 이제 세션톡에서 메시지를 보내세요». 통과 전·미통과에는 ST-OK 를 쓰지 않는다.
+SELFTEST_FILE = "codex-selftest.json"
+SELFTEST_PREFIX = "[세션톡 자가점검]"
+SELFTEST_REPLY = "통과 — 세션톡 자가점검(플러그인이 스스로 답함 · 메시지 왕복 ④)"
+SELFTEST_WAIT_S = 120.0       # 대기 시작 뒤 이 시간 안에 자가점검 글이 오지 않으면 ④ 미통과 사유를 적는다(본체 임대·조회 간격에 비해 넉넉)
+STEP_NAMES = ("훅 실행", "계정 연결", "세션 등록", "메시지 왕복", "대기 준비")
+CONNECT_CHECKING = "연결 완료 · 자동 점검 중 — ① 훅 실행 ✓ ② 계정 연결 ✓ ③ 세션 등록 ✓ (%s) · ④ 메시지 왕복 ⏳ ⑤ 대기 준비 ⏳ — 이 턴이 끝나면 이어서 점검합니다(완료 표시는 다섯 항목이 모두 통과한 뒤에)."
+ST_OK_LINE = "ST-OK · 이제 세션톡에서 메시지를 보내세요 — ① 훅 실행 ✓ ② 계정 연결 ✓ ③ 세션 등록 ✓ ④ 메시지 왕복 ✓(시험 글 1회 수신·응답·본체 접수) ⑤ 대기 준비 ✓ · 24시간 상주(끄기 $sessiontalk wait off)"
+ST_OK_CONTINUE = "ST-OK — 세션톡 자가점검 다섯 항목 통과 · 대기 계속 — 짧게 '대기' 라고만 답하고 끝내세요"
+ST_HOLD_LINE = "ST-OK 보류 — 미통과: %s · 지금까지 통과: %s"
+
+
+def _selftest_path(sess):
+    return os.path.join(sess.dir, SELFTEST_FILE)
+
+
+def _selftest_mark(sess, step, ok=True, why=""):
+    rec = S.read_json(_selftest_path(sess), {}) or {}
+    steps = rec.setdefault("steps", {})
+    steps[str(step)] = {"ok": bool(ok), "at": time.time(), "why": why}
+    S.write_json(_selftest_path(sess), rec)
+    return rec
+
+
+def _selftest_status(sess):
+    """(통과 목록, 미통과 목록[(이름, 사유)]) — 다섯 항목 기준."""
+    steps = (S.read_json(_selftest_path(sess), {}) or {}).get("steps") or {}
+    done, hold = [], []
+    for i, name in enumerate(STEP_NAMES, 1):
+        r = steps.get(str(i)) or {}
+        (done if r.get("ok") else hold).append(name if r.get("ok") else (name, r.get("why") or "아직"))
+    return done, hold
+
+
+def _selftest_begin(sess, api, line):
+    """연결 훅에서: ①②③ 기록 · 본체에 자가점검 글을 넣어 달라고 요청(④의 시작). 반환 = 연결 직후 systemMessage."""
+    S.write_json(_selftest_path(sess), {"started": time.time(), "steps": {}})
+    for i in (1, 2, 3):
+        _selftest_mark(sess, i)
+    tag = (sess.state() or {}).get("tag")
+    r = api._call("POST", "/sessions/%s/selftest" % api._q(tag), {}, timeout=8.0) if tag else {"ok": False, "code": "no_tag"}
+    rec = S.read_json(_selftest_path(sess), {}) or {}
+    if r.get("ok"):
+        rec["msg_id"] = r.get("id")
+    else:
+        # 본체가 이 주소를 모르면(옛 본체 404) ④ 는 영영 통과하지 못한다 — 사유를 남기고 ST-OK 를 보류한다(거짓 통과 금지)
+        rec["request_fail"] = str(r.get("code") or "error")
+        _selftest_mark(sess, 4, False, "본체가 자가점검 글 요청을 받지 않음(%s)" % rec["request_fail"])
+    S.write_json(_selftest_path(sess), rec)
+    return CONNECT_CHECKING % line
+
+
+def _selftest_pending_msg(sess):
+    """받아 둔 글 중 자가점검 글(앞머리로 판별) → (id, 파일 본문) · 없으면 None."""
+    st = sess.state() or {}
+    for mid, info in (st.get("stored") or {}).items():
+        try:
+            body = S.read_json(os.path.join(sess.inbox_dir, info.get("file") or ""), {}) or {}
+        except Exception:
+            continue
+        if str(body.get("text") or "").startswith(SELFTEST_PREFIX):
+            return mid, body
+    return None
+
+
+def _selftest_answer(sess, api, mid, body):
+    """④ 메시지 왕복: 자가점검 글에 플러그인이 스스로 답을 올리고(본체 접수 201) 받음 확인 → 로컬에서 그 글을 끝낸다(모델에 넣지 않음)."""
+    rid = "st" + hashlib.sha256(mid.encode("utf-8")).hexdigest()[:14]
+    payload = {"idem": "%s:%s" % (sess.key, rid), "reply_to": mid, "text": SELFTEST_REPLY, "turn_id": rid,
+               "part": 1, "parts": 1, "truncated": False, "ts": time.time()}
+    r = api.outbox((sess.state() or {}).get("tag"), payload, timeout=8.0)
+    if not r.get("ok"):
+        _selftest_mark(sess, 4, False, "답을 본체가 접수하지 않음(%s)" % (r.get("code") or "error"))
+        return False
+    api.ack((sess.state() or {}).get("tag"), [mid], "delivered", offers={mid: body.get("offer_id")} if body.get("offer_id") else None, timeout=8.0)
+    with sess.locked(timeout=5.0) as held:
+        if held:
+            st = sess.state() or {}
+            info = (st.get("stored") or {}).pop(mid, None)
+            (st.get("hold") or {}).pop(mid, None)
+            st.setdefault("settled", {})[mid] = {"r": "delivered", "at": time.time()}
+            S.write_json(sess.state_path, st)
+            if info and info.get("file"):
+                try:
+                    os.replace(os.path.join(sess.inbox_dir, info["file"]), os.path.join(sess.done_dir, info["file"]))
+                except OSError:
+                    pass
+    _selftest_mark(sess, 4)
+    sess.log("selftest_roundtrip", msg=mid)
+    return True
+
+
+def _selftest_drain(sess):
+    """Stop 훅 첫머리(평소 글 넣기보다 먼저): 자가점검이 진행 중이면 본체에서 받아 와 자가점검 글은 플러그인이 스스로 답한다 —
+    그래야 평소 Stop 길(turn_end 가 받은 글을 모델에 넣음)이 자가점검 글을 모델에 넣지 않는다."""
+    rec = S.read_json(_selftest_path(sess), {}) or {}
+    if not rec or rec.get("announced") or (rec.get("steps") or {}).get("4"):
+        return
+    cfg = S.load_config()
+    api = S.Api(cfg)
+    try:
+        S.sync(sess, cfg, api, deadline=time.time() + 5.0, fetch=True)
+    except Exception:
+        return
+    hit = _selftest_pending_msg(sess)
+    if hit:
+        _selftest_answer(sess, api, *hit)
+
+
+def _selftest_result(sess, path, turn):
+    """다섯 항목이 모두 통과했고 아직 알리지 않았으면 ST-OK 출력(알림 1회) — 대기 갱신(_wait_renew)과 같은 턴 기록을 남겨
+    다음 Stop 이 이어가기 턴으로 알고 다시 기다린다. 아니면 None."""
+    rec = S.read_json(_selftest_path(sess), {}) or {}
+    done, hold = _selftest_status(sess)
+    if hold or rec.get("announced"):
+        return None
+
+    def fn(state):
+        state.update(wait_renew=True, finished=False, model_seen=False, candidate=None, proof_seen=False)
+        state.pop("awaiting", None)
+        state.pop("receipt", None)
+        S.write_json(path, state)
+        rec["announced"] = time.time()
+        S.write_json(_selftest_path(sess), rec)
+        _wait_touch(sess, last_renew_ts=time.time())
+        return {"decision": "block", "reason": ST_OK_CONTINUE, "systemMessage": ST_OK_LINE}
+    out = _wait_locked(sess, path, turn, fn)
+    return out or None
+
+
+def _selftest_hold_line(sess):
+    """대기 갱신 때: 미통과 항목이 있으면 그 사유(ST-OK 없이)."""
+    rec = S.read_json(_selftest_path(sess), {}) or {}
+    if not rec or rec.get("announced"):
+        return ""
+    done, hold = _selftest_status(sess)
+    if not hold:
+        return ""
+    return ST_HOLD_LINE % (" · ".join("%s(%s)" % h for h in hold), " · ".join(done) or "없음")
 WAIT_ON_CONNECT = ("세션톡 대기 모드 켬(연결과 함께) — 이 창이 쉬는 동안에도 세션톡 글을 받습니다(약 %d초마다 짧은 '대기' 응답 1회 · 끌 때까지 자동 연장). "
                    "끄려면 Esc 또는 «세션톡 대기 끝»" % int(WAIT_BUDGET_S))
 # (0.2.6 · PM 재실측 12-23 19:00) 0.2.5 는 연결 입력을 넘기기만 해서 ⓐ 모델이 스킬 파일을 읽으려다 권한 확인 창을 띄우고, 훅 결과(systemMessage —
@@ -348,6 +488,11 @@ def _wait_loop(ev, sess, path, t0, sleep=None, clock=None):
         cfg = S.load_config()
         api = S.Api(cfg)
         S.notify_status(sess, api, "waiting")
+        if os.path.exists(_selftest_path(sess)):
+            _selftest_mark(sess, 5)                          # (0.2.9) ⑤ 대기 준비 — 수신 대기가 실제로 시작됨
+            done = _selftest_result(sess, path, turn)        # ④ 가 Stop 첫머리(_selftest_drain)에서 이미 끝났으면 여기서 ST-OK
+            if done:
+                return done
         while True:
             wlock.heartbeat()
             cfg = S.load_config()
@@ -358,9 +503,19 @@ def _wait_loop(ev, sess, path, t0, sleep=None, clock=None):
             if why or float(w.get("prompt_ts") or 0) >= started or float(w.get("interrupt_ts") or 0) >= started:
                 return {}
             if S.inbox_count(sess) > 0:
+                hit = _selftest_pending_msg(sess)             # (0.2.9) ④ 자가점검 글은 모델에 넣지 않고 플러그인이 스스로 답한다
+                if hit and _selftest_answer(sess, api, *hit):
+                    done = _selftest_result(sess, path, turn)
+                    if done:
+                        return done
+                    continue
                 out = _wait_offer(ev, sess, path, turn)
                 if out is not None:
                     return out
+            rec = S.read_json(_selftest_path(sess), {}) or {}
+            if rec and not rec.get("announced") and rec.get("msg_id") and clock() - float(rec.get("started") or started) > SELFTEST_WAIT_S \
+                    and not (rec.get("steps") or {}).get("4"):
+                _selftest_mark(sess, 4, False, "자가점검 글이 %d초 안에 오지 않음" % int(SELFTEST_WAIT_S))
             if clock() >= deadline:
                 return _wait_renew(ev, sess, path, turn)
             sleep(max(0.01, min(WAIT_POLL_S, deadline - clock())))
@@ -413,7 +568,11 @@ def _wait_renew(ev, sess, path, turn):
         state.pop("receipt", None)
         S.write_json(path, state)
         _wait_touch(sess, renews=renews, last_renew_ts=time.time())
-        return {"decision": "block", "reason": WAIT_RENEW_TEXT}
+        out = {"decision": "block", "reason": WAIT_RENEW_TEXT}
+        hold = _selftest_hold_line(sess)                      # (0.2.9) 자가점검 미통과가 남아 있으면 ST-OK 없이 사유만
+        if hold:
+            out["systemMessage"] = hold
+        return out
     out = _wait_locked(sess, path, turn, fn)
     return out if out is not None else {}
 
@@ -514,7 +673,8 @@ def _handle(ev):
         if (not was_active and sess.active() and result.get("ok") and args and args[0].startswith("stc_")):
             _wait_set(sess, True, "connect")             # (0.2.5) 연결 = 곧바로 상주 — 이 입력은 모델로 보내 그 턴의 Stop 에서 기다린다
             _record_turn(ev, sess)                       # (0.2.6) 평소 입력처럼 턴 기록을 남긴다 — 없으면 그 턴의 Stop 이 «모르는 턴» 으로 보고 기다리지 않았다
-            return {"_pass": True, "systemMessage": CONNECT_CHECKLIST % command_line(result["line"], prompt) + " · " + WAIT_ON_CONNECT,
+            msg = _selftest_begin(sess, S.Api(S.load_config()), command_line(result["line"], prompt))   # (0.2.9) ①②③ + ④ 요청
+            return {"_pass": True, "systemMessage": msg + " · " + WAIT_ON_CONNECT,
                     "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": CONNECT_CONTEXT}}
         return block_command(command_line(result["line"], prompt))
     if not sess.active():
@@ -529,6 +689,8 @@ def _handle(ev):
     elif event in ("SessionStart", "SessionEnd"):
         _wait_set(sess, False, event.lower())
     path = os.path.join(sess.dir, "codex.json")
+    if event == "Stop" and os.path.exists(_selftest_path(sess)):
+        _selftest_drain(sess)                                 # (0.2.9) 자가점검 글은 모델보다 플러그인이 먼저 받아 답한다
     lock = S.FileLock(os.path.join(sess.dir, "codex-adapter.lock"), stale_s=120)
     if not lock.acquire(0):
         return {}

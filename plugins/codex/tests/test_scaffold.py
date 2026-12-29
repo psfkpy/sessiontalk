@@ -28,9 +28,10 @@ class ScaffoldTests(unittest.TestCase):
         self.script = self.pkg / "scripts/sessiontalk.py"
 
     def invoke(self, *args):
+        # stdin 을 닫아 준다 — 훅은 stdin 을 끝까지 읽는데, 러너의 stdin 이 열려 있으면 30초 시간 초과로 깨진다(이 세션 실측 5회 · 환경에 따라 통과/실패가 갈리던 원인)
         return subprocess.run([sys.executable, "-I", "-B", str(self.script), *args],
                               cwd=self.base, env=self.env, capture_output=True, text=True,
-                              timeout=SUBPROCESS_TIMEOUT_S)
+                              stdin=subprocess.DEVNULL, timeout=SUBPROCESS_TIMEOUT_S)
 
     def test_detached_status_is_not_connected(self):
         p = self.invoke("status")

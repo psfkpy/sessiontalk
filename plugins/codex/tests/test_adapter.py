@@ -46,6 +46,18 @@ class AdapterTests(unittest.TestCase):
         #   연결로 켜지는 것 자체는 test_command_only_hook_stdin_no_secret_output·test_connect_turns_wait_mode_on 이 본다.
         if S.read_json(os.path.join(self.sess.dir, 'codex-wait.json'), {}).get('on'):
             A._wait_set(self.sess, False, 'test_setup')
+        AdapterTests.drain_selftest(self)                   # WaitModeTests 는 상속 없이 이 setUp 을 빌려 쓴다
+
+    def drain_selftest(self, tag=None):
+        """(0.2.9) 연결은 자가점검 글 한 건을 본체에 넣고 로컬에 점검 기록을 만든다 — 이 묶음의 기존 시험은 «받은 글 없음» 을 전제로 하므로 둘 다 치운다
+        (자가점검 흐름 자체는 test_connect_selftest_round_trip_then_st_ok 가 본다)."""
+        tag = tag or self.tag
+        with self.hub.cv:
+            self.hub.msgs[tag] = [r for r in self.hub.msgs.get(tag, []) if not r['msg']['text'].startswith('[세션톡 자가점검]')]
+        try:
+            os.remove(os.path.join(S.Session('codex', SID).dir, A.SELFTEST_FILE))
+        except OSError:
+            pass
 
     def event(self, name, turn='turn-1', **extra):
         return A.handle(dict(session_id=SID, hook_event_name=name, turn_id=turn, cwd='/example', **extra))
@@ -237,10 +249,10 @@ class AdapterTests(unittest.TestCase):
         r = self.event('UserPromptSubmit', 'reconnect', prompt='$sessiontalk ' + self.hub.issue_code())
         self.assertNotIn('decision', r)
         self.assertIn('세션톡 대기 모드 켬(연결과 함께)', r['systemMessage'])
-        # (0.2.7 · T1228-172626-31d3) 연결 줄 하나가 연결 + 점검 + 상주 — 체크리스트 세 줄(Codex 웹 ST-OK 와 대등)
-        for need in ('[x] 훅 활성: ST-OK hook', '[x] 연결됨: ST-OK connect (세션톡 연결됨', '[x] 대기 모드 켬: ST-OK wait (24시간 상주',
-                     '더 할 일 없음, 세션톡에서 글을 보내세요'):
-            self.assertIn(need, r['systemMessage'], need)
+        # (0.2.9 · T1229-035009-5b11) 연결 직후 = «자동 점검 중»(①②③ ✓ · ④⑤ ⏳) · ST-OK 는 아직 없다
+        self.assertIn('연결 완료 · 자동 점검 중 — ① 훅 실행 ✓ ② 계정 연결 ✓ ③ 세션 등록 ✓ (세션톡 연결됨', r['systemMessage'])
+        self.assertNotIn('ST-OK', r['systemMessage'])
+        self.drain_selftest(self.hub.tag_of('codex', SID))
         ctx = r['hookSpecificOutput']                                                   # (0.2.6) 모델이 읽는 문맥 — 도구 금지 · «대기» 한 단어
         self.assertEqual(ctx['hookEventName'], 'UserPromptSubmit')
         for need in ('이미 처리했습니다', '도구를 쓰지 마세요', '스킬 파일도 열지 마세요', '«대기» 한 단어만 답하고'):
@@ -268,6 +280,7 @@ class AdapterTests(unittest.TestCase):
         S.leave('codex', SID)
         r = self.event('UserPromptSubmit', 'live', prompt='$sessiontalk ' + self.hub.issue_code())
         self.assertNotIn('decision', r)
+        self.drain_selftest(self.hub.tag_of('codex', SID))                              # (0.2.9) 이 시험은 «글 없이 기다림» 을 본다
         self.event('PreModelRequest', 'live')
         p, t0 = self._stop_proc('live', 3)
         time.sleep(1.5)
@@ -548,7 +561,44 @@ class WaitModeTests(unittest.TestCase):
         stop = hooks['hooks']['Stop'][0]['hooks'][0]
         self.assertEqual(stop['timeout'], A.WAIT_STOP_TIMEOUT_S)
         self.assertLess(REAL_WAIT_BUDGET_S + 20, A.WAIT_STOP_TIMEOUT_S)     # 패치 전 상수(570 < 600)
-        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.8')
+        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.9')
+
+    def test_connect_selftest_round_trip_then_st_ok(self):
+        """(0.2.9 · T1229-035009-5b11) 연결 줄 1회 → ①②③ 즉시(«연결 완료 · 자동 점검 중» · ST-OK 없음) → 본체에 자가점검 글 요청 →
+        Stop 대기 루프가 ⑤ 시작 → 자가점검 글을 받아 플러그인이 스스로 답(④ 왕복 · 본체 접수 201 · 받음 확인) → 다섯 항목 통과한 Stop 에서만 ST-OK.
+        모델에는 자가점검 글이 들어가지 않는다."""
+        A._wait_set(self.sess, False, 'test')
+        S.leave('codex', SID)
+        r = self.event('UserPromptSubmit', 'st1', prompt='$sessiontalk ' + self.hub.issue_code())
+        self.assertNotIn('decision', r)
+        self.assertIn('연결 완료 · 자동 점검 중 — ① 훅 실행 ✓ ② 계정 연결 ✓ ③ 세션 등록 ✓', r['systemMessage'])
+        self.assertIn('④ 메시지 왕복 ⏳ ⑤ 대기 준비 ⏳', r['systemMessage'])
+        self.assertNotIn('ST-OK', r['systemMessage'])
+        tag = self.hub.tag_of('codex', SID)
+        pending = [row['msg']['text'] for row in self.hub.msgs.get(tag, [])]
+        self.assertEqual(len(pending), 1)                                 # 본체가 자가점검 글 한 건을 넣었다
+        self.assertTrue(pending[0].startswith('[세션톡 자가점검]'))
+        self.native_model('st1')
+        t, box = self.stop_bg(turn='st1')
+        t.join(20)
+        self.assertFalse(t.is_alive())
+        out = box['r']
+        self.assertEqual((out.get('decision'), out.get('reason')), ('block', A.ST_OK_CONTINUE))
+        self.assertEqual(out.get('systemMessage'), A.ST_OK_LINE)
+        answers = self.hub.answers(tag)
+        self.assertEqual([(a['text'], a['reply_to'] is not None) for a in answers], [(A.SELFTEST_REPLY, True)])
+        self.assertEqual(len(self.hub.acks(tag, 'delivered')), 1)
+        rec = S.read_json(os.path.join(self.sess.dir, A.SELFTEST_FILE), {})
+        self.assertEqual(sorted(k for k, v in rec['steps'].items() if v['ok']), ['1', '2', '3', '4', '5'])
+        self.assertNotIn('[세션톡 자가점검]', out['reason'])                 # 모델에 넣지 않는다
+        self.assertEqual(self.sess.state().get('stored') or {}, {})         # 로컬에도 남지 않는다
+        # 두 번째 Stop(이어가기 턴 '대기')은 평소 대기(ST-OK 는 한 번만) — 대기 갱신 시험과 같은 순서
+        self.event('PreModelRequest', 'st1', transcript_path=str(self.transcript))
+        t2, box2 = self.stop_bg(turn='st1')
+        self.assertTrue(self.until(self.waiting))
+        self.event('UserPromptSubmit', 'off', prompt='세션톡 대기 끝')
+        t2.join(10)
+        self.assertNotIn('ST-OK', json.dumps(box2.get('r') or {}, ensure_ascii=False))
 
     def test_code_missing_line_reaches_user(self):
         """(0.2.8 · T1229-023136-db44) 주소만 있고 코드 없는 연결 줄 → 공통 0.5.4 안내가 그대로 사용자에게(«stc_…» 자리표시를 비밀로 오인해 지우지 않는다) · 실제 코드 모양은 여전히 가린다."""
