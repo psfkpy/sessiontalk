@@ -100,10 +100,11 @@ $sessiontalk status
 세션톡 화면 `https://sessiontalk.app/sessiontalk/`에서 본인 계정으로 로그인해 일회용 연결 코드를 받습니다. 신뢰된 훅이 실행되는 Codex 입력창에 다음을 넣습니다.
 
 ```text
-$sessiontalk <연결 코드>
+$sessiontalk <연결 코드> <세션톡 주소>
 ```
 
-`<연결 코드>`는 실제 발급값으로 바꾸며 꺾쇠는 입력하지 않습니다. **CLI에서 `/sessiontalk`는 사용자 정의 슬래시 명령으로 등록되지 않습니다.** `0.177.3`에서 `/sessiontalk status`는 `Unrecognized command`였습니다. `$sessiontalk`를 사용하세요.
+세션톡 화면(더보기 › 연결 › 터미널(CLI) › Codex CLI)이 주는 연결 줄을 그대로 복사해 넣습니다 — 코드(`stc_…`)와 이 서버 주소 두 낱말입니다(주소는 선택 · 0.5.1 부터). 꺾쇠는 입력하지 않습니다.
+코드 없이 주소만 남은 줄(`$sessiontalk https://…`)은 옮기는 사이 코드가 지워진 것으로, 훅이 «연결 코드가 빠졌습니다» 로 알립니다(공통 부품 0.5.4). **CLI에서 `/sessiontalk`는 사용자 정의 슬래시 명령으로 등록되지 않습니다.** `0.177.3`에서 `/sessiontalk status`는 `Unrecognized command`였습니다. `$sessiontalk`를 사용하세요.
 
 같은 설치의 토큰이 있으면 새 세션은 `$sessiontalk`만으로 등록합니다. 상태 조회와 해제도 입력창에서 합니다.
 

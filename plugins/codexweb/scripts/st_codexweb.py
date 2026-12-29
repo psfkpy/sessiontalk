@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 import time
 
 # 도구 판 — 공개 저장소의 같은 파일 머리(첫 8KB 안)에서 이 줄을 읽어 새 판이 있는지 본다(status). 판을 올릴 때 이 값만 올린다.
-TOOL_VERSION = "0.7.11"
+TOOL_VERSION = "0.7.12"
 UPDATE_SRC_DEFAULT = "https://raw.githubusercontent.com/psfkpy/sessiontalk/main/plugins/codexweb"
 VERSION_RE = re.compile(r'^TOOL_VERSION = "([0-9]+(?:\.[0-9]+)*)"', re.M)
 VERSION_CHECK_S = 2.0        # 새 판 확인 상한 — 에이전트 인터넷에 raw.githubusercontent.com 이 없으면 곧바로 실패하고 넘어간다

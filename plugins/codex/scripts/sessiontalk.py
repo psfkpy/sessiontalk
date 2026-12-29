@@ -40,6 +40,11 @@ WAIT_OFF_LINE = "세션톡 대기 모드 끔"
 # (0.2.5 · 12-23 PM 실측: 연결 뒤 쉬는 창에 보낸 글 240초 무응답 — 대기 모드가 사용자가 켤 때만이었다) 연결 = 곧바로 상주:
 #   새로 연결되면 대기 모드를 켜고 그 연결 입력을 막지 않고 모델로 보낸다(코드는 훅이 이미 써 버린 1회용이라 다시 쓸 수 없다 · Grok 웹과 같은 방식).
 #   모델은 스킬 지시대로 한 줄만 답하고 끝내며, 그 턴이 끝나는 Stop 에서 기다리기 시작한다(대기 모드 켬 입력과 같은 길).
+# (0.2.7 · T1228-172626-31d3 · 회장님 «설치 뒤 키를 한 번 더 따로 넣는 흐름이 이상하다 — 한 번에 점검까지») 연결 줄 하나가 «연결 + 점검 + 상주» 를
+#   끝낸다: 훅이 연결에 성공하면 Codex 웹의 ST-OK 세 줄과 대등한 체크리스트를 systemMessage 로 찍는다(훅 활성 · 연결됨 · 대기 모드 켬).
+#   훅이 돌았다는 사실 자체가 ①의 증거다(훅이 없으면 이 줄은 나올 수 없고 $sessiontalk 줄이 모델에게 그냥 간다).
+CONNECT_CHECKLIST = ("[x] 훅 활성: ST-OK hook (이 줄을 세션톡 훅이 처리함) · [x] 연결됨: ST-OK connect (%s) · "
+                     "[x] 대기 모드 켬: ST-OK wait (24시간 상주 · 끌 때까지 자동 연장 · 끄기 $sessiontalk wait off) — 더 할 일 없음, 세션톡에서 글을 보내세요.")
 WAIT_ON_CONNECT = ("세션톡 대기 모드 켬(연결과 함께) — 이 창이 쉬는 동안에도 세션톡 글을 받습니다(약 %d초마다 짧은 '대기' 응답 1회 · 끌 때까지 자동 연장). "
                    "끄려면 Esc 또는 «세션톡 대기 끝»" % int(WAIT_BUDGET_S))
 # (0.2.6 · PM 재실측 12-23 19:00) 0.2.5 는 연결 입력을 넘기기만 해서 ⓐ 모델이 스킬 파일을 읽으려다 권한 확인 창을 띄우고, 훅 결과(systemMessage —
@@ -504,7 +509,7 @@ def _handle(ev):
         if (not was_active and sess.active() and result.get("ok") and args and args[0].startswith("stc_")):
             _wait_set(sess, True, "connect")             # (0.2.5) 연결 = 곧바로 상주 — 이 입력은 모델로 보내 그 턴의 Stop 에서 기다린다
             _record_turn(ev, sess)                       # (0.2.6) 평소 입력처럼 턴 기록을 남긴다 — 없으면 그 턴의 Stop 이 «모르는 턴» 으로 보고 기다리지 않았다
-            return {"_pass": True, "systemMessage": command_line(result["line"], prompt) + " · " + WAIT_ON_CONNECT,
+            return {"_pass": True, "systemMessage": CONNECT_CHECKLIST % command_line(result["line"], prompt) + " · " + WAIT_ON_CONNECT,
                     "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": CONNECT_CONTEXT}}
         return block_command(command_line(result["line"], prompt))
     if not sess.active():

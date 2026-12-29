@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 SPEC_VERSION = "v0.5"
 ENGINES = ("claude", "codex", "grok")
 
@@ -2065,6 +2065,12 @@ def run_command(engine, key, args, cwd=None, capabilities=None):
     인자는 셸을 거치지 않은 문자열이어야 한다(어댑터 책임). 반환 {ok, line, code}."""
     words = (args or "").split()
     low = words[0].lower() if words else ""
+    if words and low.startswith(("http://", "https://")) and not any(CODE_RE.match(w) for w in words):
+        # (0.5.4 · T1228-170914-53b8 · 회장님 실사례 12-29) 주소만 있고 연결 코드가 없는 연결 줄 — 세션톡 화면이 주는 줄은
+        #   «코드 주소» 두 낱말이라, 코드만 빠진 줄은 옮기는 사이(방·메신저·다시 치기)에 코드가 지워진 것이다. 무엇이 빠졌고 어디서 다시 복사할지 정확히.
+        return {"ok": False, "code": "code_missing",
+                "line": "세션톡 연결 실패: 연결 줄에 연결 코드(stc_…)가 빠졌습니다 — 세션톡 화면 더보기 › 연결 › 터미널(CLI) 카드에서 연결 줄을 다시 복사해 "
+                        "그대로 붙여 넣으세요(모양: /sessiontalk stc_… 주소 · Codex CLI 는 $sessiontalk). 다른 곳에 붙였다가 옮기면 코드가 지워질 수 있습니다."}
     if len(words) == 2 and low == "mirror" and words[1].lower() in ("on", "off"):
         return set_mirror(engine, key, words[1].lower() == "on")
     if len(words) == 2 and CODE_RE.match(words[0]):         # `/sessiontalk <코드> <세션톡 주소>` — 주소를 연결 줄에 함께(환경변수에 기대지 않는다)

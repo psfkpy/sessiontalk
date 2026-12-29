@@ -10,6 +10,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Shared CI hosts can delay Python startup; this bounds hangs, not hook latency.
+SUBPROCESS_TIMEOUT_S = 30
 
 
 class ScaffoldTests(unittest.TestCase):
@@ -27,7 +29,8 @@ class ScaffoldTests(unittest.TestCase):
 
     def invoke(self, *args):
         return subprocess.run([sys.executable, "-I", "-B", str(self.script), *args],
-                              cwd=self.base, env=self.env, capture_output=True, text=True, timeout=5)
+                              cwd=self.base, env=self.env, capture_output=True, text=True,
+                              timeout=SUBPROCESS_TIMEOUT_S)
 
     def test_detached_status_is_not_connected(self):
         p = self.invoke("status")
@@ -55,7 +58,8 @@ class ScaffoldTests(unittest.TestCase):
                 command = groups[0]["hooks"][0]["command"]
                 ev = {"session_id":"test-session", "hook_event_name":event, "turn_id":"t1", "prompt":"hello"}
                 p = subprocess.run(["/bin/sh", "-c", command], cwd=self.base, env=self.env,
-                                   input=json.dumps(ev), text=True, capture_output=True, timeout=10)
+                                   input=json.dumps(ev), text=True, capture_output=True,
+                                   timeout=SUBPROCESS_TIMEOUT_S)
                 self.assertEqual((p.returncode, json.loads(p.stdout), p.stderr), (0, {}, ""))
         self.assertEqual(list(self.home.iterdir()), [])
 

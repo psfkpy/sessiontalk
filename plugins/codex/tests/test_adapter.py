@@ -3,6 +3,7 @@
 Standalone distribution checks live in test_scaffold.py; integration needs the
 sibling devserver, or SESSIONTALK_TEST_FAKE_SERVER naming its directory.
 """
+import time
 import importlib.util
 import json
 import os
@@ -41,6 +42,10 @@ class AdapterTests(unittest.TestCase):
         self.tag = self.hub.tag_of('codex', SID)
         self.assertIsNotNone(self.tag)
         self.sess = S.Session('codex', SID)
+        # (0.2.5) 연결 = 대기 모드 켬. 이 묶음의 시험들은 «대기 모드 꺼짐» 을 전제로 짜여 있어(Stop 이 570초 기다리지 않게) 여기서 끈다 —
+        #   연결로 켜지는 것 자체는 test_command_only_hook_stdin_no_secret_output·test_connect_turns_wait_mode_on 이 본다.
+        if S.read_json(os.path.join(self.sess.dir, 'codex-wait.json'), {}).get('on'):
+            A._wait_set(self.sess, False, 'test_setup')
 
     def event(self, name, turn='turn-1', **extra):
         return A.handle(dict(session_id=SID, hook_event_name=name, turn_id=turn, cwd='/example', **extra))
@@ -213,7 +218,7 @@ class AdapterTests(unittest.TestCase):
         self.assertNotIn('stp_', p.stdout + p.stderr)
         result = json.loads(p.stdout)
         self.assertIn('연결됨', result['systemMessage'])
-        self.assertEqual(result['decision'], 'block')
+        self.assertEqual(result['decision'], 'block')     # 이미 연결된 세션(setUp)에 다시 보낸 연결 줄은 막는다 — 새 연결은 test_connect_turns_wait_mode_on
         self.assertNotIn('hookSpecificOutput', result)
 
     def assert_command_blocked(self, result, prompt):
@@ -223,6 +228,64 @@ class AdapterTests(unittest.TestCase):
         self.assertNotIn(prompt, encoded)
         self.assertNotIn('stc_', encoded)
         self.assertNotIn('stp_', encoded)
+
+    def test_connect_turns_wait_mode_on(self):
+        """(0.2.5 · 12-23 PM 실측 «쉬는 창에 보낸 글 240초 무응답») 새 연결 = 곧바로 상주: 대기 모드가 켜지고 연결 입력은 막지 않는다 ·
+        이미 연결된 세션의 /sessiontalk(상태)·실패한 연결은 그대로 막는다."""
+        A._wait_set(self.sess, False, 'test')
+        S.leave('codex', SID)
+        r = self.event('UserPromptSubmit', 'reconnect', prompt='$sessiontalk ' + self.hub.issue_code())
+        self.assertNotIn('decision', r)
+        self.assertIn('세션톡 대기 모드 켬(연결과 함께)', r['systemMessage'])
+        # (0.2.7 · T1228-172626-31d3) 연결 줄 하나가 연결 + 점검 + 상주 — 체크리스트 세 줄(Codex 웹 ST-OK 와 대등)
+        for need in ('[x] 훅 활성: ST-OK hook', '[x] 연결됨: ST-OK connect (세션톡 연결됨', '[x] 대기 모드 켬: ST-OK wait (24시간 상주',
+                     '더 할 일 없음, 세션톡에서 글을 보내세요'):
+            self.assertIn(need, r['systemMessage'], need)
+        ctx = r['hookSpecificOutput']                                                   # (0.2.6) 모델이 읽는 문맥 — 도구 금지 · «대기» 한 단어
+        self.assertEqual(ctx['hookEventName'], 'UserPromptSubmit')
+        for need in ('이미 처리했습니다', '도구를 쓰지 마세요', '스킬 파일도 열지 마세요', '«대기» 한 단어만 답하고'):
+            self.assertIn(need, ctx['additionalContext'])
+        self.assertNotIn('stc_', json.dumps(r, ensure_ascii=False))
+        self.assertTrue(S.read_json(os.path.join(self.sess.dir, 'codex-wait.json'), {}).get('on'))
+        self.assertEqual(S.read_json(os.path.join(self.sess.dir, 'codex.json'), {}).get('turn'), 'reconnect')   # 턴 기록(그 턴의 Stop 이 기다리게)
+        r = self.event('UserPromptSubmit', 'status', prompt='$sessiontalk')
+        self.assertEqual(r.get('decision'), 'block')                                   # 연결된 뒤의 상태 명령은 막는다
+
+    def _stop_proc(self, turn, budget):
+        ev = dict(session_id=SID, hook_event_name='Stop', turn_id=turn, cwd='/example', last_assistant_message='대기',
+                  transcript_path=str(Path(self.tmp.name) / 'none.jsonl'))
+        env = dict(os.environ, SESSIONTALK_CODEX_WAIT_BUDGET_S=str(budget))
+        t0 = time.time()
+        p = subprocess.Popen([sys.executable, '-I', str(PLUGIN / 'scripts/sessiontalk.py'), 'hook', 'Stop'], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        p.stdin.write(json.dumps(ev)); p.stdin.close()
+        return p, t0
+
+    def test_connect_turn_end_really_waits_in_a_live_hook_process(self):
+        """(0.2.6 · PM 재실측 «쉬는 창에 보낸 글 180초 무응답 — Stop 훅이 기다리지 않음») 실제 프로세스로: 연결 줄 → 모델 진입 → 그 턴의
+        Stop 훅 프로세스가 대기 시간만큼 살아 있다가 «대기 계속» 을 내고 · 기다리는 중 글이 오면 곧바로 그 글을 넣는다."""
+        A._wait_set(self.sess, False, 'test')
+        S.leave('codex', SID)
+        r = self.event('UserPromptSubmit', 'live', prompt='$sessiontalk ' + self.hub.issue_code())
+        self.assertNotIn('decision', r)
+        self.event('PreModelRequest', 'live')
+        p, t0 = self._stop_proc('live', 3)
+        time.sleep(1.5)
+        self.assertIsNone(p.poll())                                                     # 턴이 끝났는데 훅 프로세스가 살아서 기다린다
+        out = p.stdout.read(); p.wait(30)
+        self.assertGreaterEqual(time.time() - t0, 2.8)
+        self.assertEqual(json.loads(out), {'decision': 'block', 'reason': A.WAIT_RENEW_TEXT})
+        # 이어가기 턴('대기')의 Stop 도 다시 기다리고, 그사이 온 글은 곧바로 넣는다
+        self.event('PreModelRequest', 'live')
+        p, t0 = self._stop_proc('live', 20)
+        time.sleep(1.0)
+        self.assertIsNone(p.poll())
+        self.hub.push(self.hub.tag_of('codex', SID), '쉬는 창에 보낸 글')               # 다시 연결해 tag 가 새로 생겼다
+        out = p.stdout.read(); p.wait(30)
+        self.assertLess(time.time() - t0, 15)
+        r = json.loads(out)
+        self.assertEqual(r.get('decision'), 'block')
+        self.assertIn('쉬는 창에 보낸 글', r['reason'])
 
     def test_command_failure_still_blocks_original_prompt(self):
         prompt = '/sessiontalk ' + self.hub.issue_code()
@@ -485,7 +548,7 @@ class WaitModeTests(unittest.TestCase):
         stop = hooks['hooks']['Stop'][0]['hooks'][0]
         self.assertEqual(stop['timeout'], A.WAIT_STOP_TIMEOUT_S)
         self.assertLess(REAL_WAIT_BUDGET_S + 20, A.WAIT_STOP_TIMEOUT_S)     # 패치 전 상수(570 < 600)
-        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.0')
+        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.7')
 
     def test_wait_commands_on_off_and_not_connected(self):
         for i, (on, off) in enumerate((('세션톡 대기 모드', '세션톡 대기 끝'), ('$sessiontalk wait', '$sessiontalk wait off'),
@@ -510,7 +573,7 @@ class WaitModeTests(unittest.TestCase):
         status = json.loads(out.getvalue())
         self.assertFalse(status['idle_receive'])
         self.assertFalse(status['queue_enabled'])
-        self.assertEqual(status['wait_mode'], 'opt_in_stop_hook')
+        self.assertEqual(status['wait_mode'], 'on_connect_stop_hook')
 
     def test_wait_off_stop_returns_immediately(self):
         self.begin('plain', 'hello')
@@ -557,41 +620,23 @@ class WaitModeTests(unittest.TestCase):
         self.assertEqual(r, {'decision': 'block', 'reason': A.WAIT_RENEW_TEXT})
         self.assertEqual(self.wait_file().get('renews'), 2)
         self.assertEqual(self.hub.answers(self.tag), [])
-        # 이어가기 상한에 닿으면 스스로 끈다
+        # (0.2.5) 이어가기 한 주기(≈24시간)가 끝나도 끄지 않고 다음 주기로 — 끌 때까지 자동 연장
         with mock.patch.object(A, 'WAIT_RENEW_MAX', 2):
             self.event('PreModelRequest', 'w', transcript_path=str(self.transcript))
             r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='대기')
-        self.assertNotIn('decision', r)
-        self.assertIn('최대 이어가기', r.get('systemMessage', ''))
-        self.assertFalse(self.wait_file().get('on'))
-        # 같은 Stop 이 한 번 더 와도 다시 기다리거나 올리지 않는다
-        self.assertEqual(self.event('Stop', 'w', last_assistant_message='대기'), {})
+        self.assertEqual(r, {'decision': 'block', 'reason': A.WAIT_RENEW_TEXT})
+        self.assertTrue(self.wait_file().get('on'))
+        self.assertEqual((self.wait_file().get('renews'), self.wait_file().get('cycles')), (1, 1))
         self.assertEqual(self.hub.answers(self.tag), [])
 
-    def test_consecutive_cap_stops_waiting_without_injection(self):
-        self.assertEqual(S.load_config().get('consecutive_max'), 8)    # 현행 상한 그대로
+    def test_no_auto_answer_cap_even_after_many_turns(self):
+        """(0.5.2 · 회장님 결정 12-22) 자동 답 상한 없음 — 예전 상한(8)을 크게 넘은 연속 계수에서도 대기 중 글을 그대로 넣는다."""
         self.wait_on()
-        self.sess.update(consecutive=8)
-        self.hub.push(self.tag, 'capped question')
+        self.sess.update(consecutive=50, daily=500, day=time.strftime('%Y-%m-%d', time.gmtime()), auto_at=time.time())
+        self.hub.push(self.tag, 'still answered', kind='session', engine='grok', sender='다른 세션')
         r = self.event('Stop', 'w', transcript_path=str(self.transcript), last_assistant_message='대기')
-        self.assertNotEqual(r.get('decision'), 'block')
-        self.assertIn('상한(8)', r.get('systemMessage', ''))
-        self.assertFalse(any(d.get('via') == 'wait' for d in (self.sess.state().get('deliveries') or {}).values()))
-        self.assertFalse(self.waiting())
-        # 사용자가 직접 입력하면 상한이 풀리고 그 턴 끝에서 다시 받는다
-        self.begin('direct', 'go on')
-        r = self.event('Stop', 'direct', transcript_path=str(self.transcript), last_assistant_message='ok')
-        self.assertEqual(r.get('decision'), 'block')
-        self.assertIn('capped question', r['reason'])
-
-    def test_cap_reached_during_wait_stops_waiting(self):
-        self.wait_on()
-        t, box = self.stop_bg()
-        self.assertTrue(self.until(self.waiting))
-        self.sess.update(consecutive=8)
-        t.join(10)
-        self.assertFalse(t.is_alive())
-        self.assertIn('상한(8)', box['r'].get('systemMessage', ''))
+        self.assertNotIn('상한', json.dumps(r, ensure_ascii=False))
+        self.assertTrue(r.get('decision') == 'block' or self.until(self.waiting))
 
     def test_interrupt_ends_waiting_and_turns_mode_off(self):
         self.wait_on()
