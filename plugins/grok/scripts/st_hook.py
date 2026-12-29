@@ -356,30 +356,46 @@ _PLUGINS_RE = re.compile(r"^\s*\[plugins\]\s*(#.*)?$")
 _DISABLED_RE = re.compile(r"^\s*disabled\s*=")
 
 
-def _claude_has_sessiontalk(env):
-    base = env.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-    plugins = os.path.join(base, "plugins")
-    try:
-        with open(os.path.join(plugins, "installed_plugins.json"), encoding="utf-8") as f:
-            if ('"%s@' % CLAUDE_PLUGIN) in f.read():
-                return True
-    except (OSError, UnicodeError):
-        pass
-    return os.path.isdir(os.path.join(plugins, "cache", CLAUDE_PLUGIN))
+def _claude_has_sessiontalk(env, cwd=None):
+    """Claude Code 쪽 세션톡 플러그인이 보이는가 — ~/.claude(또는 CLAUDE_CONFIG_DIR) 와, (0.2.10 · T1229-063253-875c 회장님 실사례)
+    Grok 을 켠 폴더의 .claude(프로젝트 설정 — worknote2 폴더에서 Grok 을 켜자 그쪽 캐시의 0.6.16 훅이 읽혔다)도 본다."""
+    bases = [env.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")]
+    if cwd:
+        bases.append(os.path.join(cwd, ".claude"))
+    for base in bases:
+        plugins = os.path.join(base, "plugins")
+        try:
+            with open(os.path.join(plugins, "installed_plugins.json"), encoding="utf-8") as f:
+                if ('"%s@' % CLAUDE_PLUGIN) in f.read():
+                    return True
+        except (OSError, UnicodeError):
+            pass
+        if os.path.isdir(os.path.join(plugins, "cache", CLAUDE_PLUGIN)):
+            return True
+    return False
+
+
+# (0.2.10) 설정에 Claude 쪽 끄기를 «방금 적었을 때» 사용자에게 — 첫 시작의 «Hooks loaded with N errors» 가 왜 보이고 어떻게 사라지는지 그 자리에서
+CONFLICT_NOTICE = ("세션톡: Claude Code 세션톡 플러그인이 함께 읽혀 이번 시작에 «Hooks loaded with N errors» 가 보일 수 있습니다 — "
+                   "Grok 설정([plugins] disabled)에 Claude 쪽 플러그인을 끄도록 적어 두었으니 Grok 을 한 번 더 다시 켜면 사라집니다(세션톡 기능에는 영향 없음).")
+
+
+def conflict_notice(result):
+    return CONFLICT_NOTICE if result == "added" else None
 
 
 def grok_config_path(env):
     return os.path.join(env.get("GROK_HOME") or os.path.join(os.path.expanduser("~"), ".grok"), "config.toml")
 
 
-def disable_claude_sessiontalk(env=None):
+def disable_claude_sessiontalk(env=None, cwd=None):
     """→ 'skip'(Claude 세션톡 없음·tomllib 없음) | 'already' | 'added' | 'unsafe'(모양을 확신할 수 없어 그대로 둠) | 'error'."""
     env = os.environ if env is None else env
     try:
         import tomllib
     except ImportError:
         return "skip"
-    if not _claude_has_sessiontalk(env):
+    if not _claude_has_sessiontalk(env, cwd):
         return "skip"
     path = grok_config_path(env)
     try:
@@ -448,10 +464,14 @@ def on_start(event, key):
     path = transcript_path(event) or None
     S.session_started(ENGINE, key, path)
     try:
-        r = (disable_claude_sessiontalk() if S.load_config().get("grok_fix_claude_conflict", FIX_CONFLICT_DEFAULT) is not False
+        cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+        r = (disable_claude_sessiontalk(cwd=cwd) if S.load_config().get("grok_fix_claude_conflict", FIX_CONFLICT_DEFAULT) is not False
              else "off")
         if r != "skip":
             S.write_json(os.path.join(S.ensure_dir(S.home()), "grok_config_fix.json"), {"result": r, "ts": time.time()})
+        notice = conflict_notice(r)
+        if notice:
+            return {"systemMessage": notice}            # (0.2.10) 방금 껐을 때만 — 다음 시작부터는 조용히
     except Exception:
         pass
     return {}

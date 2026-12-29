@@ -8,6 +8,7 @@
 감시 명령은 끝나지 않고 세션톡 본체를 긴 대기로 조회하다가 새 글이 오면 한 줄을 출력하고, 그 알림이 쉬는 창에 새 턴을 연다(PM 실측 · Grok 1.0.116) →
 그 턴 끝의 Stop 훅이 평소처럼 글을 넣는다. Stop 계속하기는 한 턴 8회 한도라 Stop 안에서 기다리는 방식은 쓰지 않는다.
 Claude Code 세션톡이 함께 깔린 컴퓨터면 세션 시작 때 Grok 설정 기존 [plugins] 표에 disabled = ["sessiontalk"] 를 넣는다(이름 중복 해소 · 다음 시작부터 · 설정 grok_fix_claude_conflict=false 로 끔).
+**0.2.10(12-29 · 회장님 실사례 «Hooks loaded with 4 errors»)**: 그 오류는 Grok 이 Claude Code 쪽 세션톡 플러그인(~/.claude 또는 Grok 을 켠 폴더의 .claude 캐시)의 훅을 읽어 Claude 전용 이벤트(UserPromptExpansion 등)를 건너뛰며 내는 것이다 — Grok 플러그인 자체는 정상 로드. 이제 Grok 을 켠 폴더의 .claude 도 판별하고, 설정에 끄기를 «방금 적은» 시작에는 systemMessage 로 «한 번 더 다시 켜면 사라집니다» 를 알린다.
 
 **지금 기준.** 공통 부품 0.5.0 사본 `scripts/stplugin.py`(기준 커밋 8e4a8db). 정본 `common/stplugin.py` 는 고치지 않는다. `idle_receive` 는 false. 쉬는 창 수신은 안 된다. 수신 확인은 입력 칸 하나의 글 전체가 넣은 글과 같을 때만 한다(앞뒤 공백·줄바꿈만 무시). Grok 1.0.106 headless 실측 접두어는 `Stop hook feedback:\n- ` 이고, 빈 문자열과 함께 `prefixes` 로 넘긴다. Claude 의 `Stop hook feedback:\n`(불릿 없음)은 맞지 않는다. 증거 이름은 `transcript` 만 넘긴다. `stopHookActive` 와 모델 답은 증거가 아니다. 한 턴 주입은 7회(`may_offer`)에서 멈춘다. origin 은 공통 부품이 확인까지 유지한다. holding 은 훅이 돌 때만 다시 보낸다. 명령은 `decision:block` 으로 막고, 모델에 붙이는 additionalContext 는 없다.
 

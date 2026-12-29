@@ -74,6 +74,20 @@ class GrokConfigTests(unittest.TestCase):
         self.assertEqual(H.disable_claude_sessiontalk(self.env), "added")
         self.assertEqual(tomllib.loads(self.config()), {"model": "grok-4", "plugins": {"disabled": ["sessiontalk"]}})
 
+    def test_detects_project_level_claude_cache_and_notice_only_when_added(self):
+        """(0.2.10 · 회장님 실사례) worknote2 폴더에서 Grok 을 켜자 그 폴더 .claude 캐시의 Claude 세션톡 훅이 읽혔다 — ~/.claude 에 없어도 cwd/.claude 로 판별 ·
+        안내는 설정에 «방금 적었을 때» 한 번만."""
+        self.assertEqual(H.disable_claude_sessiontalk(self.env), "skip")                 # CLAUDE_CONFIG_DIR(홈 쪽)에는 없음
+        proj = os.path.join(self.tmp.name, "work", "proj")
+        os.makedirs(os.path.join(proj, ".claude", "plugins", "cache", "sessiontalk", "sessiontalk", "0.6.16"))
+        self.assertEqual(H.disable_claude_sessiontalk(self.env, cwd=proj), "added")      # 켠 폴더의 .claude 로 판별
+        self.assertIn('disabled = ["sessiontalk"]', open(H.grok_config_path(self.env), encoding="utf-8").read())
+        self.assertEqual(H.disable_claude_sessiontalk(self.env, cwd=proj), "already")
+        self.assertTrue(H.conflict_notice("added").startswith("세션톡: Claude Code 세션톡 플러그인이 함께 읽혀"))
+        self.assertIn("한 번 더 다시 켜면 사라집니다", H.conflict_notice("added"))
+        for r in ("already", "skip", "unsafe", "error", "off"):
+            self.assertIsNone(H.conflict_notice(r), r)
+
     def test_leaves_config_alone_without_claude_plugin_or_when_unsure(self):
         self.config('[plugins]\nenabled = ["sessiontalk-grok"]\n')
         self.assertEqual(H.disable_claude_sessiontalk(self.env), "skip")                 # Claude 세션톡이 없으면 건드리지 않는다
