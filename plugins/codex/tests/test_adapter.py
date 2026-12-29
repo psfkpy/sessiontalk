@@ -548,7 +548,17 @@ class WaitModeTests(unittest.TestCase):
         stop = hooks['hooks']['Stop'][0]['hooks'][0]
         self.assertEqual(stop['timeout'], A.WAIT_STOP_TIMEOUT_S)
         self.assertLess(REAL_WAIT_BUDGET_S + 20, A.WAIT_STOP_TIMEOUT_S)     # 패치 전 상수(570 < 600)
-        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.7')
+        self.assertEqual(json.loads((PLUGIN / 'plugin.json').read_text())['version'], '0.2.8')
+
+    def test_code_missing_line_reaches_user(self):
+        """(0.2.8 · T1229-023136-db44) 주소만 있고 코드 없는 연결 줄 → 공통 0.5.4 안내가 그대로 사용자에게(«stc_…» 자리표시를 비밀로 오인해 지우지 않는다) · 실제 코드 모양은 여전히 가린다."""
+        S.leave('codex', SID)
+        r = self.event('UserPromptSubmit', 'nocode', prompt='$sessiontalk ' + self.hub.url)
+        self.assertEqual(r.get('decision'), 'block')
+        self.assertIn('연결 줄에 연결 코드(stc_…)가 빠졌습니다', r['systemMessage'])
+        self.assertIn('더보기 › 연결 › 터미널(CLI)', r['systemMessage'])
+        self.assertEqual(A.command_line('x stc_abcdefghijklmnop y'), '세션톡 처리 결과를 확인하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요.')
+        self.assertEqual(A.command_line('연결 줄에 연결 코드(stc_…)가 빠졌습니다'), '연결 줄에 연결 코드(stc_…)가 빠졌습니다')
 
     def test_wait_commands_on_off_and_not_connected(self):
         for i, (on, off) in enumerate((('세션톡 대기 모드', '세션톡 대기 끝'), ('$sessiontalk wait', '$sessiontalk wait off'),

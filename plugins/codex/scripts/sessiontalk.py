@@ -437,8 +437,13 @@ def command_match(ev):
     return COMMAND.fullmatch(prompt.strip()) if isinstance(prompt, str) else None
 
 
+SECRET_SHAPE = re.compile(r"st[cp]_[A-Za-z0-9_-]{8,}")     # 실제 연결 코드·토큰 모양만(«stc_…» 같은 자리표시는 비밀이 아니다)
+
+
 def command_line(line, prompt=""):
-    if (not isinstance(line, str) or not line or "stc_" in line or "stp_" in line
+    # (0.2.8 · T1229-023136-db44 실측) 종전의 «"stc_" in line» 은 공통 부품 0.5.4 의 «연결 코드(stc_…)가 빠졌습니다» 안내까지 지워 버려
+    #   사용자에게 «처리 결과를 확인하지 못했습니다» 만 보였다 — 비밀 모양(코드·토큰 본문)만 가린다.
+    if (not isinstance(line, str) or not line or SECRET_SHAPE.search(line)
             or (prompt.strip() and prompt.strip() in line)):
         return "세션톡 처리 결과를 확인하지 못했습니다. 상태를 확인한 뒤 다시 시도하세요."
     return line
